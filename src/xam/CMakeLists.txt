@@ -99,3 +99,9 @@ rex_target_pch(
   <rex/ppc/hook.h>
 )
 rexglue_add_version_resource(rexxam DESCRIPTION "ReXGlue XAM")
+
+if (REXGLUE_ENABLE_REXNET)
+  target_link_libraries(rexxam-objects PRIVATE rexnet)
+  target_link_libraries(rexxam PRIVATE rexnet)
+  target_compile_definitions(rexxam-objects PRIVATE REXGLUE_ENABLE_REXNET=1)
+endif ()

@@ -57,3 +57,6 @@
 [submodule "thirdparty/smol-v"]
 	path = thirdparty/smol-v
 	url = https://github.com/aras-p/smol-v.git
+[submodule "thirdparty/corrosion"]
+	path = thirdparty/corrosion
+	url = https://github.com/corrosion-rs/corrosion.git

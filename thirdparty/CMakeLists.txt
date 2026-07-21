@@ -757,3 +757,8 @@ set_target_properties(
              VISIBILITY_INLINES_HIDDEN ON
              FOLDER "thirdparty/FFmpeg"
 )
+
+# RexNet: corrosion builds the Rust crate as a CMake target
+if (REXGLUE_ENABLE_REXNET)
+  add_subdirectory(corrosion)
+endif ()
