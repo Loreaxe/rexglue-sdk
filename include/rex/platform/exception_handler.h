@@ -444,6 +444,10 @@ class Exception {
     return access_violation_operation_;
   }
 
+  /** Win32: the PEXCEPTION_POINTERS of the fault, valid while the handler runs. Null elsewhere. */
+  void* GetNativeInfo() const { return native_info_; }
+  void SetNativeInfo(void* info) { native_info_ = info; }
+
  private:
   Code code_ = Code::kInvalidException;
   HostThreadContext* thread_context_ = nullptr;
@@ -456,6 +460,7 @@ class Exception {
 #endif  // REX_ARCH
   u64 fault_address_ = 0;
   AccessViolationOperation access_violation_operation_ = AccessViolationOperation::kUnknown;
+  void* native_info_ = nullptr;
 };
 
 /** Process wide chain of host exception handlers. */

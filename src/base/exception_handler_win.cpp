@@ -52,6 +52,7 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
               sizeof(thread_context.xmm_registers));
 
   Exception ex;
+  ex.SetNativeInfo(ex_info);
   switch (ex_info->ExceptionRecord->ExceptionCode) {
     case STATUS_ILLEGAL_INSTRUCTION:
       ex.InitializeIllegalInstruction(&thread_context);
