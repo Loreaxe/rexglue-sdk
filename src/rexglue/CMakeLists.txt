@@ -9,7 +9,7 @@ add_library(
   command/package_registry.cpp
 )
 target_include_directories(
-  rexglue-objects PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty/disasm
+  rexglue-objects PRIVATE ${REXGLUE_ROOT}/src
 )
 target_include_directories(
   rexglue-objects SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/cli11/include
@@ -27,7 +27,7 @@ rexglue_link_host_allocator(rexglue)
 rex_config_postfix(rexglue)
 rexglue_add_version_resource(rexglue DESCRIPTION "ReXGlue recompiler")
 
-target_include_directories(rexglue PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty/disasm)
+target_include_directories(rexglue PRIVATE ${REXGLUE_ROOT}/src)
 target_include_directories(rexglue SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/cli11/include)
 
 target_link_libraries(

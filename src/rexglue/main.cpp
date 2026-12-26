@@ -89,7 +89,7 @@ void StopLogging() {
 int RunCLI(rex::codegen::ToolApp& tools, const rex::CLIArgList& args) {
   CLI::App app{BannerString(), "rexglue"};
   app.set_version_flag("--version",
-                       std::format("{}\nLicensed under GPL-2.0-or-later, see rexglue-NOTICE.txt",
+                       std::format("{}\nLicensed under the BSD 3-Clause License",
                                    REXGLUE_VERSION_STRING));
   app.require_subcommand(1);
   app.fallthrough();

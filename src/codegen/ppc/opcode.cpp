@@ -1,69 +1,23 @@
 #include "opcode.h"
 
 #include <array>
-#include <optional>
 #include <utility>
 
-#include <ppc.h>
-
 #include "disasm.h"
-
-extern "C" {
-extern const powerpc_opcode powerpc_opcodes[];
-extern const int powerpc_num_opcodes;
-int AreOperandsValid(const powerpc_opcode* entry, unsigned long code, int dialect);
-void ExtractOperands(const powerpc_opcode* entry, unsigned long code, int dialect,
-                     rex::u32* operands);
-}
 
 namespace rex::codegen::detail {
 
 namespace {
 
-/**
- * The binutils opcode table indexed by primary opcode.
- */
-class OpcodeIndex {
- public:
-  OpcodeIndex() {
-    int entry = 0;
-    for (u32 primary = 0; primary <= 64; ++primary) {
-      while (entry < powerpc_num_opcodes && PPC_OP(powerpc_opcodes[entry].opcode) < primary) {
-        ++entry;
-      }
-      start_[primary] = entry;
-    }
-  }
-
-  const powerpc_opcode* Find(u32 code, std::optional<int> id = std::nullopt) const {
-    const u32 primary = PPC_OP(code);
-    for (int i = start_[primary]; i < start_[primary + 1]; ++i) {
-      const powerpc_opcode& entry = powerpc_opcodes[i];
-      if ((code & entry.mask) != entry.opcode || (entry.flags & kXenonDialect) == 0 ||
-          (id && entry.id != *id)) {
-        continue;
-      }
-      if (AreOperandsValid(&entry, code, static_cast<int>(kXenonDialect)) != 0) {
-        return &entry;
-      }
-    }
-    return nullptr;
-  }
-
- private:
-  std::array<int, 65> start_{};
-};
-
-const OpcodeIndex& GetIndex() {
-  static const OpcodeIndex kIndex;
-  return kIndex;
+/** Returns the ten bit extended opcode of an X, XL or XO form instruction. */
+constexpr u32 ExtendedOpcode(u32 code) {
+  return (code >> 1) & 0x3FF;
 }
 
-Opcode FromBranchEntry(const powerpc_opcode& entry) {
-  const u32 base = static_cast<u32>(entry.opcode);
-  const bool link = (base & 1) != 0;
-  const bool absolute = (base & 2) != 0;
-  switch (PPC_OP(base)) {
+Opcode FromBranch(u32 code) {
+  const bool link = PPC_BL(code) != 0;
+  const bool absolute = PPC_BA(code) != 0;
+  switch (PPC_OP(code)) {
     case 16:
       if (link) {
         return absolute ? Opcode::bcla : Opcode::bcl;
@@ -75,10 +29,10 @@ Opcode FromBranchEntry(const powerpc_opcode& entry) {
       }
       return absolute ? Opcode::ba : Opcode::b;
     case 19:
-      if (PPC_XOP(base) == 16) {
+      if (ExtendedOpcode(code) == 16) {
         return link ? Opcode::bclrl : Opcode::bclr;
       }
-      if (PPC_XOP(base) == 528) {
+      if (ExtendedOpcode(code) == 528) {
         return link ? Opcode::bcctrl : Opcode::bcctr;
       }
       return Opcode::kOther;
@@ -153,9 +107,7 @@ void ExpandShortForm(ppc_insn& insn) {
   }
   for (const auto& [short_id, long_id] : kLongForms) {
     if (insn.opcode->id == short_id) {
-      insn.opcode = GetIndex().Find(insn.instruction, long_id);
-      ExtractOperands(insn.opcode, insn.instruction, static_cast<int>(kXenonDialect),
-                      insn.operands);
+      ppc_decode_as(long_id, insn);
       return;
     }
   }
@@ -187,7 +139,8 @@ int ResolveID(const ppc_insn& insn) {
   return id;
 }
 
-Opcode OpcodeOf(const powerpc_opcode* entry) {
+Opcode LookupOpcode(u32 code) {
+  const ppc_opcode* entry = ppc_identify(code);
   if (entry == nullptr || IsInvalidOnXenon(entry->id)) {
     return Opcode::kUnknown;
   }
@@ -195,10 +148,8 @@ Opcode OpcodeOf(const powerpc_opcode* entry) {
     case PPC_INST_NOP:
       return Opcode::nop;
     case PPC_INST_LI:
-    case PPC_INST_LIL:
       return Opcode::li;
     case PPC_INST_LIS:
-    case PPC_INST_LIU:
       return Opcode::lis;
     case PPC_INST_MR:
       return Opcode::mr;
@@ -215,8 +166,7 @@ Opcode OpcodeOf(const powerpc_opcode* entry) {
     default:
       break;
   }
-  const u32 base = static_cast<u32>(entry->opcode);
-  switch (PPC_OP(base)) {
+  switch (PPC_OP(code)) {
     case 3:
       return Opcode::twi;
     case 10:
@@ -230,13 +180,13 @@ Opcode OpcodeOf(const powerpc_opcode* entry) {
     case 16:
     case 18:
     case 19:
-      return FromBranchEntry(*entry);
+      return FromBranch(code);
     case 21:
       return Opcode::rlwinm;
     case 24:
       return Opcode::ori;
     case 31:
-      return FromPrimary31(PPC_XOP(base));
+      return FromPrimary31(ExtendedOpcode(code));
     case 32:
       return Opcode::lwz;
     case 34:
@@ -250,32 +200,17 @@ Opcode OpcodeOf(const powerpc_opcode* entry) {
   }
 }
 
-namespace {
-
-void DecodeWord(u32 code, u64 address, ppc_insn& out) {
-  const std::array<u8, 4> bytes = {static_cast<u8>(code >> 24), static_cast<u8>(code >> 16),
-                                   static_cast<u8>(code >> 8), static_cast<u8>(code)};
-  out = ppc_insn{};
-  Disassemble(bytes.data(), 4, address, out);
-}
-
-}  // namespace
-
 int LookupID(u32 code) {
-  const powerpc_opcode* entry = GetIndex().Find(code);
+  const ppc_opcode* entry = ppc_identify(code);
   if (entry == nullptr || IsInvalidOnXenon(entry->id)) {
     return 0;
   }
   if (entry->id == PPC_INST_VUPKHSB128 || entry->id == PPC_INST_VUPKLSB128) {
     ppc_insn insn;
-    DecodeWord(code, 0, insn);
+    ppc_decode(code, 0, insn);
     return ResolveID(insn);
   }
   return entry->id;
-}
-
-Opcode LookupOpcode(u32 code) {
-  return OpcodeOf(GetIndex().Find(code));
 }
 
 }  // namespace rex::codegen::detail

@@ -15,11 +15,6 @@
 #include "codegen/ppc/disasm.h"
 #include "codegen/ppc/opcode.h"
 
-extern "C" {
-extern const powerpc_opcode powerpc_opcodes[];
-extern const int powerpc_num_opcodes;
-}
-
 namespace {
 
 using rex::u32;
@@ -202,15 +197,13 @@ REX_TEST_CASE("The SH form of vupkhsb128 and vupklsb128 resolves to the halfword
   CHECK(saw_low);
 }
 
-REX_TEST_CASE("The lookup matches the disassembler on every entry of the opcode table",
-              "[codegen][opcode]") {
-  const u32 regs = (3u << 21) | (1u << 16) | (2u << 11) | (6u << 6);
-  for (int i = 0; i < powerpc_num_opcodes; ++i) {
-    const powerpc_opcode& entry = powerpc_opcodes[i];
-    const u32 base = static_cast<u32>(entry.opcode);
-    const u32 mask = static_cast<u32>(entry.mask);
-    ExpectSameID(base);
-    ExpectSameID(base | (regs & ~mask));
+REX_TEST_CASE("The lookup matches the disassembler on every extended opcode", "[codegen][opcode]") {
+  const u32 regs = (3u << 21) | (1u << 16) | (2u << 11);
+  for (u32 primary = 0; primary < 64; ++primary) {
+    for (u32 low = 0; low < 2048; ++low) {
+      ExpectSameID((primary << 26) | low);
+      ExpectSameID((primary << 26) | regs | low);
+    }
   }
 }
 

@@ -15,7 +15,7 @@
 #include <rex/types.h>
 
 struct ppc_insn;
-struct powerpc_opcode;
+struct ppc_opcode;
 
 namespace rex::codegen::detail {
 
@@ -110,7 +110,7 @@ inline bool IsTerminatorInstruction(Opcode op) {
   }
 }
 
-/** Reports whether the Xenon CPU lacks an instruction the binutils table still lists. */
+/** Reports whether the Xenon CPU lacks an instruction the decoder still names. */
 bool IsInvalidOnXenon(int id);
 
 /**
@@ -126,22 +126,14 @@ void ExpandShortForm(ppc_insn& insn);
 int ResolveID(const ppc_insn& insn);
 
 /**
- * Returns the opcode for a matched binutils table entry. The opcode is kOther for a valid
- * instruction discovery does not name and kUnknown when the word is not valid on the Xenon CPU.
- *
- * @param entry The matched entry, or null when the word matches nothing.
- */
-Opcode OpcodeOf(const powerpc_opcode* entry);
-
-/**
- * Looks up the ID of an instruction word through the binutils table.
+ * Looks up the ID of an instruction word through the decoder.
  *
  * @return The PPC_INST ID, or 0 when the word is not valid on the Xenon CPU.
  */
 int LookupID(u32 code);
 
 /**
- * Looks up the opcode of an instruction word through the binutils table.
+ * Looks up the opcode of an instruction word through the decoder.
  *
  * @return The opcode, with kUnknown for a word that is not valid on the Xenon CPU.
  */

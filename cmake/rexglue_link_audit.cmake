@@ -356,46 +356,8 @@ function (_rexglue_link_closure target_name out_var)
   )
 endfunction ()
 
-# The GNU binutils disassembler is GPL 2.0 or later, and the codegen library includes it. Only the
-# codegen library, the rexglue tool and the test programs link either of them. On Android the unit
-# tests are the shared library unit_tests, which an app loads.
-function (rexglue_audit_codegen_containment)
-  set(gpl_targets disasm rexcodegen rexcodegen-objects)
-  set(allowed disasm rexcodegen rexcodegen-objects rexglue rexglue-objects)
-  _rexglue_collect_targets("${PROJECT_SOURCE_DIR}" all_targets)
-  set(violations "")
-  foreach (target_name IN LISTS all_targets)
-    if (target_name IN_LIST allowed)
-      continue()
-    endif ()
-    get_target_property(type ${target_name} TYPE)
-    get_target_property(source_dir ${target_name} SOURCE_DIR)
-    file(RELATIVE_PATH relative_dir "${PROJECT_SOURCE_DIR}" "${source_dir}")
-    if (relative_dir MATCHES "^tests(/|$)" AND (type STREQUAL "EXECUTABLE"
-                                                OR (ANDROID AND target_name STREQUAL "unit_tests"))
-    )
-      continue()
-    endif ()
-    _rexglue_link_closure(${target_name} closure)
-    set(reached "")
-    foreach (gpl_target IN LISTS gpl_targets)
-      if (gpl_target IN_LIST closure)
-        list(APPEND reached ${gpl_target})
-      endif ()
-    endforeach ()
-    if (reached)
-      list(JOIN reached ", " reached_text)
-      list(APPEND violations "  ${target_name} links ${reached_text}")
-    endif ()
-  endforeach ()
-  if (violations)
-    list(JOIN violations "\n" detail)
-    message(
-      FATAL_ERROR
-        "link audit: only the codegen library, the rexglue tool and the test programs link the "
-        "GPL disassembler and the codegen library\n${detail}"
-    )
-  endif ()
-endfunction ()
-
-rexglue_audit_codegen_containment()
+# The codegen library is linked into programs under the MIT license, so nothing under the GPL may
+# come back into it. The GNU binutils disassembler was removed from this tree.
+if (EXISTS "${PROJECT_SOURCE_DIR}/thirdparty/disasm")
+  message(FATAL_ERROR "link audit: thirdparty/disasm is GPL and must not be in this tree")
+endif ()

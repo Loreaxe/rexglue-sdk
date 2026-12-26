@@ -439,4 +439,4 @@ Before it extracts, the command prints the container type, the node count and th
 
 ## License
 
-The `rexglue` tool is distributed under GPL 2.0 or later. A game built with the SDK does not link its code. See [The rexglue Tool and the GPL](../appendix/third-party.md#the-rexglue-tool-and-the-gpl) for the reason, the license files of the install and the source.
+The `rexglue` tool is distributed under the BSD 3-Clause license of the SDK.

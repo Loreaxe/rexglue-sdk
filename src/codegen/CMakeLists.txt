@@ -37,7 +37,8 @@ set(CODEGEN_CORE_SOURCES
 )
 
 # PPC architecture sources (merged from rexarch)
-set(CODEGEN_PPC_SOURCES ppc/opcode.cpp ppc/instruction.cpp ppc/disasm.cpp ppc/ppc_dis_access.c)
+set(CODEGEN_PPC_SOURCES ppc/opcode.cpp ppc/instruction.cpp ppc/disasm.cpp)
+add_subdirectory(ppc_decoder)
 
 # Instruction builder sources
 set(CODEGEN_BUILDER_SOURCES
@@ -94,9 +95,6 @@ add_library(
 set_target_properties(rexcodegen-objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(rexcodegen STATIC $<TARGET_OBJECTS:rexcodegen-objects>)
 add_library(rex::codegen ALIAS rexcodegen)
-set_source_files_properties(
-  ppc/ppc_dis_access.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
-)
 add_dependencies(rexcodegen-objects embed_templates)
 
 rex_target_pch(rexcodegen-objects <function_types.h>)
@@ -106,7 +104,7 @@ foreach (codegen_target rexcodegen-objects rexcodegen)
     ${codegen_target}
     PUBLIC $<BUILD_INTERFACE:${REXGLUE_ROOT}/include>
            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    PRIVATE ${REXGLUE_ROOT}/thirdparty/disasm ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/builders ${CMAKE_CURRENT_BINARY_DIR}/generated/templates
   )
   target_include_directories(
@@ -119,10 +117,10 @@ endforeach ()
 target_link_libraries(
   rexcodegen-objects
   PUBLIC rexkernel-objects rexapp-objects
-  PRIVATE tomlplusplus disasm xxHash::xxhash simde
+  PRIVATE tomlplusplus ppc_decoder xxHash::xxhash simde
 )
 target_link_libraries(
   rexcodegen
   PUBLIC rexkernel rexapp
-  PRIVATE tomlplusplus disasm xxHash::xxhash simde
+  PRIVATE tomlplusplus ppc_decoder xxHash::xxhash simde
 )

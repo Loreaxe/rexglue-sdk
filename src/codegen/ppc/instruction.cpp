@@ -15,10 +15,6 @@ namespace {
 
 constexpr u32 kIgnoreBranchConditions = 0x14;
 
-constexpr int kClassGPR = 1;
-constexpr int kClassGPROrZero = 2;
-constexpr int kClassFPR = 3;
-constexpr int kClassVR = 4;
 constexpr u32 kRegisterCount = 32;
 constexpr u32 kVectorRegisterCount = 128;
 
@@ -247,8 +243,8 @@ RegisterEffects GetRegisterEffects(const Instruction& instr) {
   const bool reads_every_operand = ReadsEveryOperand(name);
   const bool is_update_form = IsUpdateForm(name);
   const unsigned update_position =
-      is_update_form && (OperandRegisterClass(insn.opcode, 1) == kClassGPR ||
-                         OperandRegisterClass(insn.opcode, 1) == kClassGPROrZero)
+      is_update_form &&
+              (insn.kinds[1] == PPC_OPERAND_GPR || insn.kinds[1] == PPC_OPERAND_GPR_OR_ZERO)
           ? 1
           : 2;
   const bool through_r1 = ((instr.code >> 16) & 31) == 1;
@@ -257,27 +253,27 @@ RegisterEffects GetRegisterEffects(const Instruction& instr) {
   effects.zeroes = ZeroesFromMatchingSources(name) && insn.operands[1] == insn.operands[2];
   bool first_register = true;
   bool first_gpr = true;
-  for (unsigned position = 0; position < std::size(insn.opcode->operands); ++position) {
-    if (insn.opcode->operands[position] == 0) {
+  for (unsigned position = 0; position < std::size(insn.kinds); ++position) {
+    if (insn.kinds[position] == PPC_OPERAND_NONE) {
       break;
     }
-    const int register_class = OperandRegisterClass(insn.opcode, position);
+    const ppc_operand_kind register_class = insn.kinds[position];
     const u32 number = insn.operands[position];
-    const u32 limit = register_class == kClassVR ? kVectorRegisterCount : kRegisterCount;
-    if (register_class == 0 || number >= limit ||
-        (register_class == kClassGPROrZero && number == 0) || IsEncodingField(name, position)) {
+    const u32 limit = register_class == PPC_OPERAND_VR ? kVectorRegisterCount : kRegisterCount;
+    if (register_class == PPC_OPERAND_OTHER || number >= limit ||
+        (register_class == PPC_OPERAND_GPR_OR_ZERO && number == 0) || IsEncodingField(name, position)) {
       continue;
     }
     const bool is_destination = first_register && !reads_every_operand;
     first_register = false;
-    if (register_class == kClassVR) {
+    if (register_class == PPC_OPERAND_VR) {
       (is_destination ? effects.vr_def : effects.vr_use).set(number);
       if (is_destination && InsertsIntoDestination(name)) {
         effects.vr_use.set(number);
       }
-    } else if (register_class == kClassFPR) {
+    } else if (register_class == PPC_OPERAND_FPR) {
       (is_destination ? effects.fpr_def : effects.fpr_use) |= 1u << number;
-    } else if (register_class == kClassGPR || register_class == kClassGPROrZero) {
+    } else if (register_class == PPC_OPERAND_GPR || register_class == PPC_OPERAND_GPR_OR_ZERO) {
       const u32 count = first_gpr ? WordCount(insn, name) : 1;
       const u32 bits = RegisterRange(number, std::min(number + count - 1, kRegisterCount - 1));
       (is_destination ? effects.gpr_def : effects.gpr_use) |= bits;

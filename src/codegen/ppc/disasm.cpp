@@ -6,26 +6,16 @@
 
 namespace rex::codegen::detail {
 
-thread_local DisassemblerEngine g_big_endian_disassembler{BFD_ENDIAN_BIG, nullptr};
-
-DisassemblerEngine::DisassemblerEngine(bfd_endian endian, const char* options) noexcept {
-  INIT_DISASSEMBLE_INFO(info, stdout, fprintf);
-  info.arch = bfd_arch_powerpc;
-  info.endian = endian;
-  info.disassembler_options = options;
-  // NOLINTNEXTLINE(performance-no-int-to-ptr): disassemble_info carries the dialect as a pointer
-  info.private_data = reinterpret_cast<void*>(kXenonDialect);
-}
-
-int DisassemblerEngine::Disassemble(const void* code, size_t size, u64 base, ppc_insn& out) {
+int Disassemble(const void* code, size_t size, u64 base, ppc_insn& out) {
   if (size < 4 || size > static_cast<size_t>(std::numeric_limits<int>::max())) {
     return 0;
   }
 
-  info.buffer = static_cast<const bfd_byte*>(code);
-  info.buffer_vma = base;
-  info.buffer_length = static_cast<int>(size);
-  return decode_insn_ppc(base, &info, &out);
+  const auto* bytes = static_cast<const u8*>(code);
+  const u32 word = static_cast<u32>(bytes[0]) << 24 | static_cast<u32>(bytes[1]) << 16 |
+                   static_cast<u32>(bytes[2]) << 8 | static_cast<u32>(bytes[3]);
+  ppc_decode(word, base, out);
+  return 4;
 }
 
 int Disassemble(const void* code, u64 base, ppc_insn* out, size_t nOut) {

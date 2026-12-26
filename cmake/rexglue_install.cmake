@@ -220,20 +220,6 @@ else ()
     RUNTIME DESTINATION ${_tool_dir} CONFIGURATIONS Release
   )
 endif ()
-# The tool includes the GNU binutils PowerPC disassembler and is distributed under GPL 2.0 or later.
-install(
-  FILES docs/licenses/disasm/COPYING
-  DESTINATION ${_tool_dir}
-  CONFIGURATIONS Release
-  RENAME rexglue-COPYING.txt
-)
-install(
-  FILES src/rexglue/NOTICE
-  DESTINATION ${_tool_dir}
-  CONFIGURATIONS Release
-  RENAME rexglue-NOTICE.txt
-)
-
 # RexNet control-plane staticlib (Rust, built via corrosion). It is absorbed
 # into rexruntime's shared library and is deliberately NOT part of the exported
 # target set -- consumers linking rex::runtime already have its symbols (see
@@ -325,11 +311,7 @@ install(FILES thirdparty/VulkanMemoryAllocator/LICENSE.txt
 install(FILES thirdparty/Vulkan-Headers/LICENSE.md thirdparty/Vulkan-Headers/LICENSES/Apache-2.0.txt
               thirdparty/Vulkan-Headers/LICENSES/MIT.txt DESTINATION ${_licenses}/Vulkan-Headers
 )
-install(
-  FILES docs/licenses/disasm/COPYING
-  DESTINATION ${_licenses}/disasm
-  CONFIGURATIONS Release
-)
+install(FILES src/codegen/ppc_decoder/LICENSE DESTINATION ${_licenses}/ppc_decoder)
 if (REXGLUE_ENABLE_TRACY)
   install(FILES thirdparty/tracy/LICENSE DESTINATION ${_licenses}/tracy)
 endif ()

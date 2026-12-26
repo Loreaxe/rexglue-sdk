@@ -90,7 +90,7 @@ endif ()
 target_include_directories(
   unit_tests
   PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/thirdparty
-          ${PROJECT_SOURCE_DIR}/thirdparty/disasm ${CMAKE_CURRENT_SOURCE_DIR}
+          ${CMAKE_CURRENT_SOURCE_DIR}
           $<TARGET_PROPERTY:rexkernel-objects,INTERFACE_INCLUDE_DIRECTORIES>
 )
 target_include_directories(
@@ -111,7 +111,7 @@ target_link_libraries(
           rexgpu
           rexbase
           simde
-          disasm
+          ppc_decoder
           tlsf
           libavcodec
           libavutil

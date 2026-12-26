@@ -35,7 +35,6 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Vulkan-Headers | submodule | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) v1.4.367 | Apache-2.0 AND MIT | `rexgpu-xenos-vulkan` | license text |
 | zstd | submodule | [facebook/zstd](https://github.com/facebook/zstd) v1.6.0 | BSD-3-Clause OR GPL-2.0-only | `rexbase` (the decoder only), `rexglue` tool | attribution |
 | smol-v | submodule | [aras-p/smol-v](https://github.com/aras-p/smol-v) `6303e97` | MIT OR Unlicense | `rexxenos`, `rexglue` tool | none under the Unlicense |
-| disasm | vendored | the PowerPC disassembler of [GNU binutils](https://sourceware.org/binutils/), copyright years up to 2007 | GPL-2.0-or-later, text in `docs/licenses` | `rexglue` tool only | GPL source of the tool |
 | corrosion | submodule | [corrosion-rs/corrosion](https://github.com/corrosion-rs/corrosion) v0.4.3-144-gc4786e7 | MIT | build only, RexNet | none |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |
@@ -73,14 +72,9 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 - pe carries only the Microsoft copyright line of `pe_image.h`, with no terms.
 
-## The rexglue Tool and the GPL
+## The PowerPC Decoder
 
-The `rexglue` tool is distributed under GPL 2.0 or later, because it includes the PowerPC disassembler of GNU binutils (`thirdparty/disasm/ppc-dis.c`). The disassembler is licensed under the GNU General Public License version 2 or, at your option, any later version.
-
-- A game built with the SDK does not link this code. The SDK libraries and the runtime stay under the SDK license.
-- The configure fails when a target other than the codegen library, the `rexglue` tool and the test executables links the disassembler or the codegen library, directly or through other targets.
-- The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`. An [Android package](../android.md#package-layout) has the tool in `host/bin`, and the two `rexglue-` files are in that folder.
-- The corresponding source is the public repository [rexglue/rexglue-sdk](https://github.com/rexglue/rexglue-sdk) at the release tag.
+`src/codegen/ppc_decoder` is our own code under the BSD 3-Clause license. Its base opcodes come from the BSD licensed instruction tables of Xenia, and its LICENSE file holds both texts. It replaces the GPL disassembler of GNU binutils, which this tree does not hold.
 
 ## Other Remarks
 

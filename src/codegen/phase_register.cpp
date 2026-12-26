@@ -544,7 +544,6 @@ void DetectMillicodeRuns(const BinaryView& binary, AnalysisState& state) {
           types = {MillicodeType::kFPRRestore};
           break;
         case PPC_INST_LI:
-        case PPC_INST_LIL:
           types = {MillicodeType::kVMXSave, MillicodeType::kVMXRestore};
           break;
         default:
