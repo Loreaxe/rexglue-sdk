@@ -120,6 +120,9 @@ inline timespec DurationToTimeSpec(std::chrono::duration<Rep, Period> duration) 
 }
 
 /** Signals that interrupt a thread, mapped onto SIGRTMIN through SIGRTMAX. */
+// coreclr takes SIGRTMIN itself to stop threads for a garbage collection, so ours start 2 above it.
+constexpr int kFirstSignalOffset = 2;
+
 enum class SignalType : u8 { kThreadSuspend, kThreadUserCallback, kCount };
 
 int GetSystemSignal(SignalType num) {
@@ -135,7 +138,7 @@ int GetSystemSignal(SignalType num) {
       return SIGUSR1;
   }
 #else
-  auto result = SIGRTMIN + static_cast<int>(num);
+  auto result = SIGRTMIN + kFirstSignalOffset + static_cast<int>(num);
   REX_ASSERT(result < SIGRTMAX);
   return result;
 #endif
@@ -186,7 +189,7 @@ SignalType GetSystemSignalType(int num) {
       return SignalType::kThreadSuspend;
   }
 #else
-  return static_cast<SignalType>(num - SIGRTMIN);
+  return static_cast<SignalType>(num - SIGRTMIN - kFirstSignalOffset);
 #endif
 }
 
