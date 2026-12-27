@@ -50,6 +50,20 @@ std::string Generate(const std::vector<u32>& words, std::string_view manifest = 
   return tree.substr(begin, tree.find("\n}\n", begin) - begin);
 }
 
+/** Generates an entry point that returns and, at the callee's place, a function of the given words. */
+std::string GenerateCallerOfEntry(const std::vector<u32>& caller) {
+  std::vector<u32> words = {kBlr, kNop};
+  words.insert(words.end(), caller.begin(), caller.end());
+  const rex::test::PDataEntry pdata[] = {{Address(0), 1},
+                                         {Address(kCalleeIndex), static_cast<u32>(caller.size())}};
+  rex::test::TempFolder folder;
+  const auto result =
+      rex::test::GenerateFromImage(folder, rex::test::BuildCodeImage(words, pdata), {});
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  return rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
+}
+
 std::string HookAt(u32 index) {
   return std::format(
       "[[entrypoint.midasm_hook]]\naddress = 0x{:X}\nname = \"AfterHook\"\n"
@@ -89,4 +103,26 @@ REX_TEST_CASE("A hook after an indirect jump keeps the call and return form",
   const auto tree = Generate({kMtctrR3, kBctr, kBlr}, HookAt(1));
   CHECK_FALSE(Has(tree, "REX_TAIL_INDIRECT_FUNC("));
   CHECK(Has(tree, "REX_CALL_INDIRECT_FUNC("));
+}
+
+REX_TEST_CASE("The entry point is called by the name it is defined with", "[codegen][tailcall]") {
+  const std::string undefined = std::format("sub_{:08X}(", Address(0));
+
+  SECTION("tail call") {
+    const auto tree = GenerateCallerOfEntry({Branch(kCalleeIndex, 0)});
+    CHECK(Has(tree, "REX_MUSTTAIL return xstart(ctx, base);"));
+    CHECK_FALSE(Has(tree, undefined));
+  }
+  SECTION("call") {
+    const auto tree = GenerateCallerOfEntry({Branch(kCalleeIndex, 0) | 1, kBlr});
+    CHECK(Has(tree, "\txstart(ctx, base);"));
+    CHECK_FALSE(Has(tree, undefined));
+  }
+  SECTION("conditional call") {
+    // beq cr0, entry
+    const u32 beq = 0x41820000 | ((0u - kCalleeIndex * 4) & 0xFFFC);
+    const auto tree = GenerateCallerOfEntry({beq, kBlr});
+    CHECK(Has(tree, "xstart(ctx, base);"));
+    CHECK_FALSE(Has(tree, undefined));
+  }
 }

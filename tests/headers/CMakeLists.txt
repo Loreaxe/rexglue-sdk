@@ -4,6 +4,12 @@ set(CMAKE_FOLDER "tests/headers")
 # the all_verify_interface_header_sets target, which exists when REXGLUE_VERIFY_HEADERS is ON.
 get_property(_owned_headers GLOBAL PROPERTY REXGLUE_HEADER_SET_FILES)
 file(GLOB_RECURSE _public_headers CONFIGURE_DEPENDS "${REXGLUE_ROOT}/include/rex/*.h")
+if (NOT REXGLUE_ENABLE_REXNET)
+  # RexNet's own headers have their header set only in a build with RexNet.
+  list(FILTER _public_headers EXCLUDE REGEX
+       "/rex/net/(discord_presence|pseudonym|rexnet|rexnet_ffi|virtual_ip)\\.h$"
+  )
+endif ()
 set(_unowned_headers "")
 foreach (_header IN LISTS _public_headers)
   if (NOT _header IN_LIST _owned_headers)
