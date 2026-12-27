@@ -242,7 +242,7 @@ const CallTarget* BuilderContext::FindCallTarget(u32 site) const {
 }
 
 void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
-  const std::string name = target_fn.GetSymbol(emit_ctx.config.variant);
+  const std::string name = target_fn.GetDefinedSymbol(emit_ctx);
 
   if (target_fn.GetMillicode()) {
     if (CanLocalizeNonVolatiles())
@@ -310,7 +310,7 @@ bool BuilderContext::EmitTailCall(u32 address) {
   if (target_fn.GetMillicode() || target_fn.IsRegisterSharing()) {
     return false;
   }
-  const std::string name = target_fn.GetSymbol(emit_ctx.config.variant);
+  const std::string name = target_fn.GetDefinedSymbol(emit_ctx);
   emit_ctx.Reference(name);
   Println("\tREX_MUSTTAIL return {}(ctx, base);", name);
   return true;
@@ -397,7 +397,7 @@ void BuilderContext::EmitConditionalBranch(bool negate, std::string_view cond) {
       if (const auto* call_target = FindCallTarget(base)) {
         if (call_target->IsFunction()) {
           auto* target_fn = call_target->AsFunction();
-          const std::string name = target_fn->GetSymbol(emit_ctx.config.variant);
+          const std::string name = target_fn->GetDefinedSymbol(emit_ctx);
           emit_ctx.Reference(name);
           Println("\tif ({}{}.{}) {{", negate ? "!" : "", CR(insn.operands[0]), cond);
           Println("\t\t{}(ctx, base);", name);

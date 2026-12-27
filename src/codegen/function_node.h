@@ -155,8 +155,14 @@ class FunctionNode {
   /** True when the tree uses the name and never defines it. */
   bool HasExternalName() const { return external_name_; }
 
-  /** Returns the symbol that generated code calls this function by, in the variant. */
+  /** Returns the function's name in the variant. Generated code calls GetDefinedSymbol. */
   std::string GetSymbol(std::string_view variant) const;
+
+  /**
+   * Returns the symbol the function definition carries and generated code calls it by, with
+   * xstart for the entry point.
+   */
+  std::string GetDefinedSymbol(const EmitContext& ctx) const;
 
   /**
    * Reports whether this is an SEH funclet. Its non volatiles stay in ctx so it sees what its
@@ -185,9 +191,6 @@ class FunctionNode {
   bool TryResolveAsInternalLabel(u32 target);
 
   void AbsorbRegion(u32 region_base, u32 region_size);
-
-  /** Returns the symbol the function definition carries, with xstart for the entry point. */
-  std::string GetDefinedSymbol(const EmitContext& ctx) const;
 
   void RemoveUnresolvedJump(u32 site);
 

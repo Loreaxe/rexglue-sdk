@@ -149,7 +149,7 @@ bool Build<PPC_INST_BCTR>(BuilderContext& ctx) {
         case TargetType::kFunction:
         case TargetType::kImport:
           if (auto* target_fn = ctx.GetGraph().GetFunction(label)) {
-            const std::string name = target_fn->GetSymbol(ctx.emit_ctx.config.variant);
+            const std::string name = target_fn->GetDefinedSymbol(ctx.emit_ctx);
             ctx.emit_ctx.Reference(name);
             if (ctx.CanTailCall()) {
               ctx.Println("\t\tREX_MUSTTAIL return {}(ctx, base);", name);
