@@ -128,6 +128,7 @@ u32 XamInputGetState_entry(u32 user_index, u32 flags, GuestPtrT<X_INPUT_STATE> i
   if (input_state) {
     X_INPUT_STATE* out = input_state;
     *out = ToXInputState(*result);
+    input->OnStateDelivered(actual_user_index, *result);
   }
   return kernel::X_ERROR_SUCCESS;
 }
