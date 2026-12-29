@@ -7,6 +7,7 @@ set(REXXAM_SOURCES
     app_manager.cpp
     enumerator_object.cpp
     socket_object.cpp
+    virtual_network.cpp
     content_manager.cpp
     content_package.cpp
     package_journal.cpp

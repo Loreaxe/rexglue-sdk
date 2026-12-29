@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <span>
 #include <stop_token>
 #include <thread>
 #include <utility>
@@ -85,9 +87,20 @@ void SetHostError(int error) {
 
 #if REX_PLATFORM_WIN32
 constexpr int kNoSocketsLeft = WSAEMFILE;
+constexpr int kWouldBlock = WSAEWOULDBLOCK;
+constexpr int kAlreadyDialing = WSAEALREADY;
+constexpr int kRefused = WSAECONNREFUSED;
+constexpr int kNotConnected = WSAENOTCONN;
 #else
 constexpr int kNoSocketsLeft = EMFILE;
+constexpr int kWouldBlock = EWOULDBLOCK;
+constexpr int kAlreadyDialing = EALREADY;
+constexpr int kRefused = ECONNREFUSED;
+constexpr int kNotConnected = ENOTCONN;
 #endif
+
+/** The guest value of MSG_PEEK. */
+constexpr u32 kGuestPeek = 0x2;
 
 #if REX_PLATFORM_WIN32
 void SetSendError(const SocketObject& /*sock*/) {}
@@ -106,6 +119,11 @@ rex::platform::SocketWait WaitOf(const SocketObject& sock, SocketReady ready) {
   return {sock.socket.GetHandle(), sock.event.get(), ready};
 }
 
+/** The wait that ends when the virtual network has something for the socket. */
+rex::platform::SocketWait WakeOf(const SocketObject& sock) {
+  return {rex::platform::kInvalidSocket, sock.virtual_socket->GetWake(), SocketReady::kNone};
+}
+
 kernel::IObjectWaiter& HostWait() {
   return CurrentTitle().threads.GetObjectWaiter();
 }
@@ -121,7 +139,8 @@ bool IsClosed(const SocketObject& sock) {
 }
 
 bool UnboundDatagram(const SocketObject& sock) {
-  if (sock.type != kXSockDgram || sock.bound_seen.load(std::memory_order_relaxed)) {
+  if (sock.type != kXSockDgram || sock.bound_seen.load(std::memory_order_relaxed) ||
+      sock.virtual_socket->GetPort() != 0) {
     return false;
   }
   sockaddr_in host{};
@@ -143,10 +162,97 @@ bool WaitToRetry(const SocketObject& sock, SocketReady ready) {
   if (sock.nonblocking || !rex::platform::IsSocketWouldBlock() || IsClosed(sock)) {
     return false;
   }
-  const rex::platform::SocketWait wait = WaitOf(sock, ready);
+  const std::array waits{WaitOf(sock, ready), WakeOf(sock)};
+  // The caller looked at the virtual network before the host said that it would block, so whatever
+  // arrived since then set the wake event.
+  const bool wake = ready == SocketReady::kRead && VirtualNetwork::Get().IsUp();
+  return HostWait().WaitHostSockets(std::span(waits).first(wake ? 2 : 1),
+                                    std::chrono::milliseconds::max()) ==
+             rex::platform::WaitResult::kSuccess &&
+         !IsClosed(sock);
+}
+
+/** Waits until something happens to a stream of the virtual network. The host socket has no part.
+ */
+bool WaitVirtual(const SocketObject& sock) {
+  if (IsClosed(sock)) {
+    return false;
+  }
+  const rex::platform::SocketWait wait = WakeOf(sock);
   return HostWait().WaitHostSockets({&wait, 1}, std::chrono::milliseconds::max()) ==
              rex::platform::WaitResult::kSuccess &&
          !IsClosed(sock);
+}
+
+/** Dials a stream over the virtual network and waits for it when the title wants that. */
+bool ConnectVirtual(const SocketObject& sock, u32 address, u16 port) {
+  const bool dialed = sock.virtual_socket->IsStream();
+  if (!VirtualNetwork::Get().Connect(sock.virtual_socket, address, port)) {
+    SetHostError(kRefused);
+    return false;
+  }
+  while (true) {
+    switch (sock.virtual_socket->GetStreamState()) {
+      case VirtualSocket::StreamState::kConnected:
+        return true;
+      case VirtualSocket::StreamState::kConnecting:
+        break;
+      default:
+        SetHostError(kRefused);
+        return false;
+    }
+    if (sock.nonblocking) {
+      SetHostError(dialed ? kAlreadyDialing : kWouldBlock);
+      return false;
+    }
+    // Resets the wake event. The state is read again below when the dial ended before that.
+    sock.virtual_socket->IsReadable();
+    if (sock.virtual_socket->GetStreamState() == VirtualSocket::StreamState::kConnecting &&
+        !WaitVirtual(sock)) {
+      return false;
+    }
+  }
+}
+
+/** Reads a stream of the virtual network, and waits for bytes when the title wants that. */
+int ReadVirtual(const SocketObject& sock, u8* buf, u32 buf_len, u32 flags) {
+  const bool peek = (flags & kGuestPeek) != 0;
+  while (true) {
+    u32 received = 0;
+    if (sock.virtual_socket->GetStreamState() == VirtualSocket::StreamState::kConnected &&
+        sock.virtual_socket->Read({buf, buf_len}, peek, received) !=
+            VirtualSocket::ReadResult::kNothing) {
+      return static_cast<int>(received);
+    }
+    if (sock.virtual_socket->GetStreamState() != VirtualSocket::StreamState::kConnected) {
+      SetHostError(kNotConnected);
+      return -1;
+    }
+    SetHostError(kWouldBlock);
+    if (sock.nonblocking || !WaitVirtual(sock)) {
+      return -1;
+    }
+  }
+}
+
+/** Takes a datagram that arrived over the virtual network. */
+bool TakeVirtual(const SocketObject& sock, u8* buf, u32 buf_len, u32 flags, ReceiveResult& result) {
+  if (sock.type != kXSockDgram) {
+    return false;
+  }
+  const auto datagram = sock.virtual_socket->TakeDatagram((flags & kGuestPeek) != 0);
+  if (!datagram) {
+    return false;
+  }
+  const size_t count = std::min<size_t>(datagram->data.size(), buf_len);
+  std::memcpy(buf, datagram->data.data(), count);
+  result.received = static_cast<int>(count);
+  result.from.sin_family = AF_INET;
+  result.from.sin_addr = datagram->address;
+  result.from.sin_port = datagram->port;
+  std::memset(result.from.x_sin_zero, 0, sizeof(result.from.x_sin_zero));
+  result.from_len = sizeof(XSOCKADDR_IN);
+  return true;
 }
 
 bool WaitConnected(const SocketObject& sock) {
@@ -205,6 +311,50 @@ bool KeepListenerLocal(const SocketObject& sock) {
   return sock.socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host)) == 0;
 }
 
+/**
+ * Binds a socket to a port of the virtual network.
+ *
+ * What the title sends to the players and gets from them does not use its host socket, so the port
+ * of that one does not matter. The ports of a title are often below 1024, which a host refuses to a
+ * program without privileges, and a second copy of the title on the machine wants the same ones. A
+ * datagram socket therefore gets any free port of the host, and a stream socket, whose listener
+ * players on the local network may look for, only when its own one is refused.
+ */
+kernel::X_STATUS BindVirtual(const SocketObject& sock, sockaddr_in host) {
+  u16 port = ntohs(host.sin_port);
+  const bool datagram = sock.type == kXSockDgram;
+  auto bind_host = [&] {
+    return sock.socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host)) == 0;
+  };
+  if (datagram) {
+    host.sin_port = 0;
+  }
+  if (IsVirtualAddress(ntohl(host.sin_addr.s_addr))) {
+    host.sin_addr.s_addr = htonl(INADDR_ANY);
+  }
+  bool bound = bind_host();
+  if (!bound && host.sin_port != 0) {
+    host.sin_port = 0;
+    bound = bind_host();
+  }
+  if (!bound) {
+    REXXAM_WARN("the host refused a port for port {} of the title, error {}", port,
+                rex::platform::GetSocketError());
+  }
+  if (port == 0) {
+    // The title wants any port. The one the host chose is free here too.
+    sockaddr_in chosen{};
+    i32 chosen_len = sizeof(chosen);
+    if (!bound ||
+        sock.socket.GetLocalName(reinterpret_cast<sockaddr*>(&chosen), &chosen_len) != 0) {
+      return kernel::X_STATUS_UNSUCCESSFUL;
+    }
+    port = ntohs(chosen.sin_port);
+  }
+  VirtualNetwork::Get().Bind(sock.virtual_socket, port, datagram);
+  return kernel::X_STATUS_SUCCESS;
+}
+
 sockaddr_in ToHost(const N_XSOCKADDR_IN& name) {
   sockaddr_in host{};
   host.sin_family = name.sin_family;
@@ -237,14 +387,16 @@ void ReceiveWhenReady(const std::stop_token& stop, const SocketObject& sock,
                       PendingReceive& receive, u8* buf, u32 buf_len, u32 flags) {
   const std::array waits{
       rex::platform::SocketWait{sock.socket.GetHandle(), sock.event.get(), SocketReady::kRead},
-      rex::platform::SocketWait{sock.socket.GetHandle(), receive.wake.get(), SocketReady::kNone}};
+      rex::platform::SocketWait{sock.socket.GetHandle(), receive.wake.get(), SocketReady::kNone},
+      WakeOf(sock)};
   while (!stop.stop_requested() && !sock.closed) {
     ReceiveResult result = sock.TryRecvFrom(buf, buf_len, flags);
     if (!result.would_block) {
       Finish(receive, result);
       return;
     }
-    if (rex::platform::WaitSockets(waits, false, std::chrono::milliseconds::max()) ==
+    if (rex::platform::WaitSockets(std::span(waits).first(VirtualNetwork::Get().IsUp() ? 3 : 2),
+                                   false, std::chrono::milliseconds::max()) ==
         rex::platform::WaitResult::kFailed) {
       result.would_block = false;
       result.error = rex::platform::GetSocketError();
@@ -288,7 +440,9 @@ void DisableNagle(SocketObject& object) {
 SocketObject::SocketObject(SocketAddressFamily af_in, SocketType type_in, SocketProtocol proto_in)
     : af(af_in), type(type_in), proto(proto_in) {}
 
-SocketObject::~SocketObject() = default;
+SocketObject::~SocketObject() {
+  VirtualNetwork::Get().Close(virtual_socket);
+}
 
 kernel::X_STATUS SocketObject::Initialize() {
   SocketProtocol native_proto = proto;
@@ -310,6 +464,7 @@ bool SocketObject::Cancel() {
   if (closed.exchange(true)) {
     return false;
   }
+  VirtualNetwork::Get().Close(virtual_socket);
   if (event) {
     event->Set();
   }
@@ -540,6 +695,10 @@ kernel::X_STATUS SocketObject::IOControl(u32 cmd, u8* arg_ptr) {
     return kernel::X_STATUS_SUCCESS;
   }
   if (cmd == kFIONREAD && arg_ptr) {
+    if (const u32 waiting = virtual_socket->GetAvailable(); waiting != 0 || IsVirtualStream()) {
+      memory::store<be_u32>(arg_ptr, waiting);
+      return kernel::X_STATUS_SUCCESS;
+    }
     // The title reads a big endian u_long, and Linux numbers the request differently.
 #if REX_PLATFORM_WIN32
     u_long available = 0;
@@ -566,6 +725,12 @@ kernel::X_STATUS SocketObject::Connect(N_XSOCKADDR* name, u32 name_len) const {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
   const sockaddr_in host = ToHost(*name);
+  const u32 address = ntohl(host.sin_addr.s_addr);
+  if (type == kXSockStream &&
+      (IsVirtualStream() || (VirtualNetwork::Get().IsUp() && IsVirtualAddress(address)))) {
+    return ConnectVirtual(*this, address, ntohs(host.sin_port)) ? kernel::X_STATUS_SUCCESS
+                                                                : kernel::X_STATUS_UNSUCCESSFUL;
+  }
   int ret = socket.Connect(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0 && (nonblocking || !rex::platform::IsSocketWouldBlock() || !WaitConnected(*this))) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -582,6 +747,9 @@ kernel::X_STATUS SocketObject::Bind(N_XSOCKADDR_IN* name, u32 name_len) const {
   if (!ArePortsOpen() && !IsLoopback(host)) {
     host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   }
+  if (VirtualNetwork::Get().IsUp()) {
+    return BindVirtual(*this, host);
+  }
   int ret = socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -593,6 +761,13 @@ kernel::X_STATUS SocketObject::Bind(N_XSOCKADDR_IN* name, u32 name_len) const {
 kernel::X_STATUS SocketObject::GetName(N_XSOCKADDR* name) const {
   sockaddr_in host{};
   i32 host_len = sizeof(host);
+  if (const u16 port = virtual_socket->GetPort(); port != 0) {
+    host.sin_family = AF_INET;
+    host.sin_port = htons(port);
+    host.sin_addr.s_addr = htonl(VirtualNetwork::Get().GetLocalAddress());
+    FromHost(host, *name);
+    return kernel::X_STATUS_SUCCESS;
+  }
   if (socket.GetLocalName(reinterpret_cast<sockaddr*>(&host), &host_len) < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
@@ -609,6 +784,12 @@ kernel::X_STATUS SocketObject::Listen(int backlog) const {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
   int ret = socket.Listen(backlog);
+  // A title cannot know whether a player comes over the virtual network or the one of the host, so
+  // it listens on both.
+  if (type == kXSockStream && virtual_socket->GetPort() != 0 && VirtualNetwork::Get().IsUp()) {
+    VirtualNetwork::Get().Listen(virtual_socket);
+    return kernel::X_STATUS_SUCCESS;
+  }
   if (ret < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
@@ -616,14 +797,31 @@ kernel::X_STATUS SocketObject::Listen(int backlog) const {
   return kernel::X_STATUS_SUCCESS;
 }
 
+void SocketObject::SetSignal(std::function<void()> signal) {
+  virtual_socket->SetSignal(std::move(signal));
+}
+
 kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
   sockaddr_in n_sockaddr{};
   rex::platform::Socket connection;
+  std::optional<VirtualConnection> peer;
   do {
+    peer = virtual_socket->TakeConnection();
+    if (peer) {
+      n_sockaddr.sin_family = AF_INET;
+      n_sockaddr.sin_port = htons(peer->port);
+      n_sockaddr.sin_addr.s_addr = htonl(peer->address);
+      // It carries nothing. It gives the options of the title something to apply to.
+      connection = rex::platform::Socket::Create(af, type, proto);
+      break;
+    }
     i32 n_name_len = sizeof(n_sockaddr);
     connection = socket.Accept(reinterpret_cast<sockaddr*>(&n_sockaddr), &n_name_len);
   } while (!connection.IsValid() && WaitToRetry(*this, SocketReady::kRead));
   if (!connection.IsValid()) {
+    if (peer) {
+      VirtualNetwork::Get().Close(peer->socket);
+    }
     std::memset(name, 0, *name_len);
     *name_len = 0;
     return kernel::kXInvalidHandleValue;
@@ -636,6 +834,9 @@ kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
   Result<kernel::X_HANDLE> added =
       table.Emplace<SocketObject>(kernel::AddOptions{}, af, type, proto);
   if (!added) {
+    if (peer) {
+      VirtualNetwork::Get().Close(peer->socket);
+    }
     connection = {};
     SetHostError(kNoSocketsLeft);
     return kernel::kXInvalidHandleValue;
@@ -643,6 +844,9 @@ kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
   const kernel::X_HANDLE handle = *added;
   auto accepted = table.Get<SocketObject>(handle);
   accepted->socket = std::move(connection);
+  if (peer) {
+    accepted->virtual_socket = std::move(peer->socket);
+  }
   accepted->nonblocking = nonblocking;
   DisableNagle(*accepted);
   if (kernel::XFAILED(Prepare(*accepted))) {
@@ -657,6 +861,14 @@ kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
 }
 
 int SocketObject::Shutdown(int how) const {
+  if (IsVirtualStream()) {
+    // The carrier ends both directions at once, so a title that only stops sending keeps the
+    // stream until it closes the socket.
+    if (how != 1) {
+      VirtualNetwork::Get().Shutdown(virtual_socket);
+    }
+    return 0;
+  }
   return socket.Shutdown(how);
 }
 
@@ -667,8 +879,14 @@ int SocketObject::Recv(u8* buf, u32 buf_len, u32 flags) const {
   if (UnboundDatagram(*this)) {
     return -1;
   }
+  if (IsVirtualStream()) {
+    return ReadVirtual(*this, buf, buf_len, flags);
+  }
   int ret;
   do {
+    if (ReceiveResult taken; TakeVirtual(*this, buf, buf_len, flags, taken)) {
+      return taken.received;
+    }
     ret = socket.Recv(buf, static_cast<i32>(buf_len), static_cast<i32>(flags));
   } while (ret == -1 && WaitToRetry(*this, SocketReady::kRead));
   return ret;
@@ -686,6 +904,15 @@ int SocketObject::RecvFrom(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* from
   i32 nfromlen = sizeof(sockaddr_in);
   int ret;
   do {
+    if (ReceiveResult taken; TakeVirtual(*this, buf, buf_len, flags, taken)) {
+      if (from) {
+        *from = taken.from;
+      }
+      if (from_len) {
+        *from_len = taken.from_len;
+      }
+      return taken.received;
+    }
     nfromlen = sizeof(sockaddr_in);
     ret = socket.RecvFrom(buf, static_cast<i32>(buf_len), static_cast<i32>(flags),
                           reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
@@ -710,6 +937,9 @@ ReceiveResult SocketObject::TryRecvFrom(u8* buf, u32 buf_len, u32 flags) const {
     result.received = -1;
     result.would_block = false;
     result.error = rex::platform::GetSocketError();
+    return result;
+  }
+  if (TakeVirtual(*this, buf, std::min(buf_len, kMaxSocketLength), flags, result)) {
     return result;
   }
   sockaddr_in nfrom{};
@@ -756,6 +986,31 @@ bool SocketObject::StartReceive(kernel::IObjectTable& table, kernel::ObjectPin p
   return true;
 }
 
+bool SocketObject::IsReceivePending() {
+  std::lock_guard lock(receive_mutex);
+  return pending_receive && !pending_receive->completed.load(std::memory_order_acquire);
+}
+
+SocketReady SocketObject::PollVirtual(SocketReady wanted) const {
+  SocketReady found = SocketReady::kNone;
+  const bool readable = virtual_socket->IsReadable();
+  if (readable) {
+    found |= SocketReady::kRead;
+  }
+  switch (virtual_socket->GetStreamState()) {
+    case VirtualSocket::StreamState::kConnected:
+      // The carrier keeps what it cannot send yet, so there is always room.
+      found |= SocketReady::kWrite;
+      break;
+    case VirtualSocket::StreamState::kFailed:
+      found |= SocketReady::kExcept;
+      break;
+    default:
+      break;
+  }
+  return found & wanted;
+}
+
 void SocketObject::CancelReceive() {
   std::lock_guard lock(receive_mutex);
   if (pending_receive) {
@@ -766,6 +1021,13 @@ void SocketObject::CancelReceive() {
 
 int SocketObject::Send(const u8* buf, u32 buf_len, u32 flags) const {
   if (buf_len > kMaxSocketLength) {
+    return -1;
+  }
+  if (IsVirtualStream()) {
+    if (VirtualNetwork::Get().SendStream(virtual_socket, {buf, buf_len})) {
+      return static_cast<int>(buf_len);
+    }
+    SetHostError(kNotConnected);
     return -1;
   }
   u32 sent = 0;
@@ -791,6 +1053,25 @@ int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u3
     return -1;
   }
   const sockaddr_in nto = to ? ToHost(*to) : sockaddr_in{};
+  if (to && type == kXSockDgram && VirtualNetwork::Get().IsUp()) {
+    if (virtual_socket->GetPort() == 0) {
+      // A send binds an unbound socket, so that the answer finds it.
+      sockaddr_in any{};
+      any.sin_family = AF_INET;
+      any.sin_addr.s_addr = htonl(ArePortsOpen() ? INADDR_ANY : INADDR_LOOPBACK);
+      BindVirtual(*this, any);
+    }
+    const u32 address = ntohl(nto.sin_addr.s_addr);
+    i32 broadcast = 0;
+    i32 broadcast_len = sizeof(broadcast);
+    if (address == INADDR_BROADCAST) {
+      socket.GetOption(SOL_SOCKET, SO_BROADCAST, &broadcast, &broadcast_len);
+    }
+    if (VirtualNetwork::Get().Send(virtual_socket, address, ntohs(nto.sin_port), broadcast != 0,
+                                   {buf, buf_len})) {
+      return static_cast<int>(buf_len);
+    }
+  }
 
   int ret;
   do {

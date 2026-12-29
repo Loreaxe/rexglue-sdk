@@ -32,6 +32,8 @@
 #include <rex/kernel/types/status.h>
 #include <rex/types.h>
 
+#include "xam/virtual_network.h"
+
 namespace rex::xam {
 
 inline constexpr u32 kXInvalidSocket = ~u32{0};
@@ -156,6 +158,8 @@ struct SocketObject final : kernel::IXAMObject {
   mutable std::atomic<bool> bound_seen = false;
   /** The native socket, set once by Initialize or Accept and closed with the object. */
   rex::platform::Socket socket;
+  /** The socket on the virtual network. It has no part in the calls while that network is down. */
+  VirtualSocketPtr virtual_socket = std::make_shared<VirtualSocket>();
   /** Guards pending_receive. The receive thread never takes it. */
   std::mutex receive_mutex;
   /** The overlapped receive that has not been joined, empty when there is none. */
@@ -207,7 +211,8 @@ struct SocketObject final : kernel::IXAMObject {
   kernel::X_STATUS Bind(N_XSOCKADDR_IN* name, u32 name_len) const;
 
   /**
-   * Returns the local address, which has the bound port and INADDR_ANY. It returns
+   * Returns the local address, which has the bound port and INADDR_ANY, or the address of this
+   * console on the virtual network for a socket bound there. It returns
    * X_STATUS_SUCCESS, X_STATUS_INVALID_PARAMETER_1 when the socket has no local port, or
    * X_STATUS_UNSUCCESSFUL.
    *
@@ -216,6 +221,17 @@ struct SocketObject final : kernel::IXAMObject {
   kernel::X_STATUS GetName(N_XSOCKADDR* name) const;
 
   kernel::X_STATUS Listen(int backlog) const;
+
+  /**
+   * Calls a function whenever the virtual network has something for the socket. The network of the
+   * host does not call it.
+   *
+   * @param signal The function, called on any thread. Empty for none.
+   */
+  void SetSignal(std::function<void()> signal);
+
+  /** Reports whether the socket is a stream that only the virtual network carries. */
+  bool IsVirtualStream() const { return virtual_socket->IsStream(); }
 
   /**
    * Accepts a connection and creates a socket object for it.
@@ -248,6 +264,18 @@ struct SocketObject final : kernel::IXAMObject {
    */
   bool StartReceive(kernel::IObjectTable& table, kernel::ObjectPin pin, u8* buf, u32 buf_len,
                     u32 flags, ReceiveCompletion complete);
+
+  /** Reports whether an overlapped receive has not completed. */
+  bool IsReceivePending();
+
+  /**
+   * Reports what the virtual network has for the socket. Resets its wake event when that is
+   * nothing.
+   *
+   * @param wanted The readiness to look for.
+   * @return The part of the wanted readiness that is set.
+   */
+  rex::platform::SocketReady PollVirtual(rex::platform::SocketReady wanted) const;
 
   /**
    * Stops the pending receive and joins its thread. A receive that had not ended gets its

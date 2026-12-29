@@ -12,7 +12,10 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
+#include <memory>
+#include <random>
 #include <span>
 #include <utility>
 #include <vector>
@@ -33,6 +36,7 @@
 #include <rex/kernel/object/event_object.h>
 #include <rex/kernel/object/object.h>
 #include "xam/socket_object.h"
+#include "xam/virtual_network.h"
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/sync.h>
@@ -62,6 +66,7 @@ constexpr u32 kWSAEINTR = 0x2714;
 constexpr u32 kWSAEACCES = 0x271D;
 constexpr u32 kWSAEFAULT = 0x271E;
 constexpr u32 kWSAEINVAL = 0x2726;
+constexpr u32 kWSAEINPROGRESS = 0x2734;
 constexpr u32 kWSAENOTSOCK = 0x2736;
 constexpr u32 kWSAENOPROTOOPT = 0x277A;
 constexpr u32 kWSAEWOULDBLOCK = 0x2733;
@@ -338,49 +343,111 @@ void CompleteReceive(GuestPtrT<XWSAOVERLAPPED> overlapped, GuestPtrT<XSOCKADDR_I
 
 }  // namespace
 
+namespace {
+
+/** A guest buffer of a scattered receive. */
+struct ReceiveBuffer {
+  u8* data = nullptr;
+  u32 size = 0;
+};
+
+void Scatter(std::span<const u8> bytes, std::span<const ReceiveBuffer> buffers) {
+  for (const ReceiveBuffer& buffer : buffers) {
+    const size_t count = std::min<size_t>(bytes.size(), buffer.size);
+    std::memcpy(buffer.data, bytes.data(), count);
+    bytes = bytes.subspan(count);
+  }
+}
+
+}  // namespace
+
 /**
- * Receives a datagram into buffer 0, at once or overlapped.
+ * Receives a datagram, at once or overlapped.
  *
  * @param socket_handle The socket to receive on.
- * @param buffers The buffers, only the first is used.
- * @param buffer_count Ignored.
+ * @param buffers The buffers, filled in order.
+ * @param buffer_count The number of buffers. 0 counts as 1.
  * @param num_bytes_recv Receives the byte count of a receive that completes at once.
  * @param flags_ptr Receives 0 for a receive that completes at once.
  * @param from_ptr Receives the sender, at most *from_len bytes of it.
  * @param from_len The size of the sender buffer, receives the size of the sender address.
  * @param overlapped Optional overlapped block that receives the result, and whose event is set.
- * @param completion_routine Ignored.
+ * @param completion_routine Optional routine that runs on the calling thread after the receive, at
+ * an alertable wait. It needs an overlapped block, and the receive never completes at once.
  * @return 0 when the receive completed, -1 with the last error set otherwise, kWSAIOPending for
  * a receive that completes later.
  */
 u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
-                             GuestPtrT<XWSABUF> buffers, [[maybe_unused]] u32 buffer_count,
-                             MappedU32 num_bytes_recv, MappedU32 flags_ptr,
-                             GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len,
-                             GuestPtrT<XWSAOVERLAPPED> overlapped,
-                             [[maybe_unused]] MappedVoid completion_routine) {
+                             GuestPtrT<XWSABUF> buffers, u32 buffer_count, MappedU32 num_bytes_recv,
+                             MappedU32 flags_ptr, GuestPtrT<XSOCKADDR_IN> from_ptr,
+                             MappedU32 from_len, GuestPtrT<XWSAOVERLAPPED> overlapped,
+                             MappedVoid completion_routine) {
   auto socket = GetSocket(socket_handle);
   if (!socket) {
     return -1;
   }
-  if (!buffers || !InGuestRange(CurrentTitle().heap, buffers->buf_ptr, buffers->len)) {
+  const u32 routine = completion_routine.GetGuestAddress();
+  if (!buffers || (routine != 0 && !overlapped)) {
     CurrentThread().SetLastError(kWSAEFAULT);
     return -1;
   }
-  u8* buf = CurrentTitle().membase.TranslateVirtual<u8*>(buffers->buf_ptr);
-  const u32 buf_len = buffers->len;
+  std::vector<ReceiveBuffer> targets;
+  u32 total = 0;
+  for (u32 i = 0; i < std::max(buffer_count, 1u); ++i) {
+    const u32 size = buffers[i].len;
+    if (!InGuestRange(CurrentTitle().heap, buffers[i].buf_ptr, size) ||
+        size > kMaxSocketLength - total) {
+      CurrentThread().SetLastError(kWSAEFAULT);
+      return -1;
+    }
+    targets.push_back({CurrentTitle().membase.TranslateVirtual<u8*>(buffers[i].buf_ptr), size});
+    total += size;
+  }
+  // One buffer is filled in place. Several need the whole datagram first.
+  std::unique_ptr<u8[]> whole;
+  u8* buf = targets[0].data;
+  if (targets.size() > 1) {
+    whole = std::make_unique<u8[]>(total);
+    buf = whole.get();
+  }
 
   ReceiveResult result;
   if (!overlapped) {
-    result.received = socket->RecvFrom(buf, buf_len, 0, &result.from, &result.from_len);
+    result.received = socket->RecvFrom(buf, total, 0, &result.from, &result.from_len);
     if (result.received == -1) {
       SetCallError(*socket);
       return -1;
     }
   } else {
-    result = socket->TryRecvFrom(buf, buf_len, 0);
+    if (routine == 0) {
+      result = socket->TryRecvFrom(buf, total, 0);
+    } else {
+      result.would_block = true;
+    }
     if (result.would_block) {
       const u32 event_handle = overlapped->event_handle;
+      rex::MoveOnlyFunction<void(u32, u32, u32)> call_routine;
+      if (routine != 0) {
+        call_routine = CurrentTitle().overlapped_dispatcher.BindCompletionRoutine(routine);
+      }
+      auto complete = [overlapped, from_ptr, from_len, event_handle, whole = std::move(whole),
+                       targets = std::move(targets), call_routine = std::move(call_routine)](
+                          const ReceiveResult& outcome) mutable {
+        if (whole && !outcome.canceled && outcome.received > 0) {
+          Scatter({whole.get(), static_cast<size_t>(outcome.received)}, targets);
+        }
+        CompleteReceive(overlapped, from_ptr, from_len, event_handle, outcome);
+        if (call_routine && !outcome.canceled) {
+          call_routine(outcome.received == -1 ? outcome.error : 0,
+                       outcome.received == -1 ? 0 : static_cast<u32>(outcome.received),
+                       overlapped.GetGuestAddress());
+        }
+      };
+      if (socket->IsReceivePending()) {
+        // The block may be the one of the pending receive, which still owns it.
+        CurrentThread().SetLastError(routine ? kWSAEINPROGRESS : kWSAEWOULDBLOCK);
+        return -1;
+      }
       overlapped->internal_high = 0;
       overlapped->internal.Store(kWSAIOIncomplete, std::memory_order_release);
       if (event_handle) {
@@ -388,12 +455,9 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
           event->Reset();
         }
       }
-      auto complete = [overlapped, from_ptr, from_len, event_handle](const ReceiveResult& outcome) {
-        CompleteReceive(overlapped, from_ptr, from_len, event_handle, outcome);
-      };
       const bool started =
           socket->StartReceive(CurrentTitle().objects, CurrentTitle().objects.Get(socket_handle),
-                               buf, buf_len, 0, std::move(complete));
+                               buf, total, 0, std::move(complete));
       CurrentThread().SetLastError(started ? kWSAIOPending : kWSAEWOULDBLOCK);
       return -1;
     }
@@ -401,6 +465,9 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
       CurrentThread().SetLastError(result.error);
       return -1;
     }
+  }
+  if (whole) {
+    Scatter({buf, static_cast<size_t>(result.received)}, targets);
   }
   if (num_bytes_recv) {
     *num_bytes_recv = static_cast<u32>(result.received);
@@ -603,6 +670,39 @@ u32 NetDll_WSASetEvent_entry(u32 event_handle) {
     return 0;
   }
   return 1;
+}
+
+/**
+ * Sets an event whenever the socket has something for the title. The socket no longer blocks.
+ *
+ * Only the virtual network sets the event. What comes from the network of the host does not.
+ *
+ * @param socket_handle The socket.
+ * @param event_handle The event, 0 to stop.
+ * @param events The network events the title wants, 0 to stop. Any of them stands for all.
+ * @return 0, or -1 with the last error set.
+ */
+u32 NetDll_WSAEventSelect_entry([[maybe_unused]] u32 caller, u32 socket_handle, u32 event_handle,
+                                u32 events) {
+  auto socket = GetSocket(socket_handle);
+  if (!socket) {
+    return -1;
+  }
+  if (event_handle == 0 || events == 0) {
+    socket->SetSignal({});
+    return 0;
+  }
+  if (!CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
+    CurrentThread().SetLastError(kWSAEINVAL);
+    return -1;
+  }
+  socket->nonblocking = true;
+  socket->SetSignal([event_handle] {
+    if (FindCurrentXAM()) {
+      SetGuestEvent(event_handle);
+    }
+  });
+  return 0;
 }
 
 struct XnAddrStatus {
@@ -1014,7 +1114,11 @@ struct HostSet {
   void Watch(std::vector<rex::platform::SocketWait>& waits,
              rex::platform::SocketReady ready) const {
     for (const kernel::Pinned<SocketObject>& socket : sockets) {
-      waits.push_back({socket->socket.GetHandle(), socket->event.get(), ready});
+      // The host knows nothing about a stream of the virtual network, and calls its idle socket
+      // ready.
+      waits.push_back(
+          {socket->IsVirtualStream() ? rex::platform::kInvalidSocket : socket->socket.GetHandle(),
+           socket->event.get(), ready});
     }
   }
 
@@ -1034,6 +1138,45 @@ struct HostSet {
   }
 };
 
+namespace {
+
+/**
+ * Reports the readiness of the sockets of a select, on the network of the host and the virtual one.
+ *
+ * @param sets The sets in the order of the waits.
+ * @param waits The waits of the sockets, each with the readiness the title asks for.
+ * @param ready Receives the readiness of each wait.
+ * @return The count of ready entries, or -1 with the socket error set.
+ */
+int PollSets(std::initializer_list<const HostSet*> sets,
+             std::span<const rex::platform::SocketWait> waits,
+             std::span<rex::platform::SocketReady> ready) {
+  using rex::platform::SocketReady;
+  std::ranges::fill(ready, SocketReady::kNone);
+  int count = 0;
+  if (std::ranges::any_of(waits, [](const rex::platform::SocketWait& wait) {
+        return wait.handle != rex::platform::kInvalidSocket;
+      })) {
+    count = rex::platform::PollSockets(waits, ready);
+    if (count == -1) {
+      return -1;
+    }
+  }
+  size_t index = 0;
+  for (const HostSet* set : sets) {
+    for (const kernel::Pinned<SocketObject>& socket : set->sockets) {
+      if (ready[index] == SocketReady::kNone) {
+        ready[index] = socket->PollVirtual(waits[index].ready);
+        count += ready[index] != SocketReady::kNone ? 1 : 0;
+      }
+      ++index;
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
 i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
                         GuestPtrT<x_fd_set> readfds, GuestPtrT<x_fd_set> writefds,
                         GuestPtrT<x_fd_set> exceptfds, MappedVoid timeout_ptr) {
@@ -1052,6 +1195,28 @@ i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
   if (waits.empty()) {
     CurrentThread().SetLastError(kWSAEINVAL);
     return -1;
+  }
+  // The events of the virtual network join the wait and not the poll. They are set for what a
+  // read or a dial waits for, so a socket the title only wants to write to has no part.
+  std::vector<rex::platform::SocketWait> wait_list = waits;
+  bool dialing = false;
+  if (VirtualNetwork::Get().IsUp()) {
+    auto add = [&](const kernel::Pinned<SocketObject>& socket) {
+      const VirtualSocket& other = *socket->virtual_socket;
+      if (other.GetWake() && (other.GetPort() != 0 || other.IsStream())) {
+        wait_list.push_back(
+            {rex::platform::kInvalidSocket, other.GetWake(), rex::platform::SocketReady::kNone});
+      }
+    };
+    std::ranges::for_each(host_readfds.sockets, add);
+    for (const HostSet* set : {&host_writefds, &host_exceptfds}) {
+      for (const kernel::Pinned<SocketObject>& socket : set->sockets) {
+        if (socket->virtual_socket->GetStreamState() == VirtualSocket::StreamState::kConnecting) {
+          add(socket);
+          dialing = true;
+        }
+      }
+    }
   }
 
   auto wait_time = std::chrono::milliseconds::max();
@@ -1087,7 +1252,7 @@ i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
   const auto deadline = infinite ? clock::time_point::max() : clock::now() + wait_time;
   int ret = 0;
   while (true) {
-    ret = rex::platform::PollSockets(waits, ready);
+    ret = PollSets({&host_readfds, &host_writefds, &host_exceptfds}, waits, ready);
     if (ret == -1) {
       CurrentThread().SetLastError(rex::platform::GetSocketError());
       return -1;
@@ -1098,10 +1263,13 @@ i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
     if (closed()) {
       return -1;
     }
-    const auto left = infinite
-                          ? std::chrono::milliseconds::max()
-                          : std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
-    if (CurrentTitle().threads.GetObjectWaiter().WaitHostSockets(waits, left) ==
+    auto left = infinite ? std::chrono::milliseconds::max()
+                         : std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
+    if (dialing) {
+      // Another thread that reads the socket may reset the event of a dial that just ended.
+      left = std::min(left, std::chrono::milliseconds(50));
+    }
+    if (CurrentTitle().threads.GetObjectWaiter().WaitHostSockets(wait_list, left) ==
         rex::platform::WaitResult::kFailed) {
       CurrentThread().SetLastError(rex::platform::GetSocketError());
       return -1;
@@ -1280,5 +1448,7 @@ REX_XAM_BODY(__imp__NetDll_send, rex::xam::NetDll_send_entry)
 REX_XAM_BODY(__imp__NetDll_sendto, rex::xam::NetDll_sendto_entry)
 REX_XAM_BODY(__imp__NetDll___WSAFDIsSet, rex::xam::NetDll___WSAFDIsSet_entry)
 REX_XAM_BODY(__imp__NetDll_WSASetLastError, rex::xam::NetDll_WSASetLastError_entry)
+
+REX_XAM_BODY(__imp__NetDll_WSAEventSelect, rex::xam::NetDll_WSAEventSelect_entry)
 
 REX_XAM_BODY(__imp__NetDll_WSACancelOverlappedIO, rex::xam::NetDll_WSACancelOverlappedIO_entry)
