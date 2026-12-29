@@ -62,6 +62,11 @@ path = "tests/shard_create_grace.rs"
 required-features = ["net-tests"]
 
 [[test]]
+name = "shard_hosting_converges"
+path = "tests/shard_hosting_converges.rs"
+required-features = ["net-tests"]
+
+[[test]]
 name = "shard_subnet_alignment"
 path = "tests/shard_subnet_alignment.rs"
 required-features = ["net-tests"]

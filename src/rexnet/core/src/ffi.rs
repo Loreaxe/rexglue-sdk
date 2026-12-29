@@ -21,9 +21,9 @@
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libp2p::PeerId;
 use tokio::sync::{mpsc, Notify};
@@ -246,6 +246,13 @@ pub const REXNET_EVENT_FRIEND_DELIVERED: u32 = 26;
 /// came. data = UTF-8 reason. The host should hear this: the invitee never
 /// saw the invite.
 pub const REXNET_EVENT_INVITE_FAILED: u32 = 27;
+/// `peer` asks to be invited to our session (an InviteMsg::Ask).
+/// virtual_ip = their title id. Answer with rexnet_send_invite (yes) or
+/// rexnet_invite_reply(.., false) (no).
+pub const REXNET_EVENT_JOIN_ASKED: u32 = 28;
+/// Somebody is playing a title we watch: peer, title id in `virtual_ip`, state
+/// in `flag`, seconds since they were heard there in `port`.
+pub const REXNET_EVENT_PLAYING_ELSEWHERE: u32 = 29;
 
 /// Rust-side view of the same numbering.
 #[repr(u32)]
@@ -279,6 +286,8 @@ pub enum RexNetEventKind {
     ShardLeft = REXNET_EVENT_SHARD_LEFT,
     FriendDelivered = REXNET_EVENT_FRIEND_DELIVERED,
     InviteFailed = REXNET_EVENT_INVITE_FAILED,
+    JoinAsked = REXNET_EVENT_JOIN_ASKED,
+    PlayingElsewhere = REXNET_EVENT_PLAYING_ELSEWHERE,
 }
 
 /// Return codes of the `-> int32_t` entry points: the call is non-blocking,
@@ -478,6 +487,18 @@ fn fill_event(out: &mut RexNetEvent, event: Event) {
             out.virtual_ip = title_id; // repurposed: title id
             set_data(out, &session_id);
         }
+        Event::PlayingElsewhere { peer, title_id, state, age } => {
+            out.kind = RexNetEventKind::PlayingElsewhere as u32;
+            out.peer = RexNetPeerId::from_peer(&peer);
+            out.virtual_ip = title_id; // repurposed: title id
+            out.flag = state;
+            out.port = age; // repurposed: seconds
+        }
+        Event::JoinAsked { peer, title_id } => {
+            out.kind = RexNetEventKind::JoinAsked as u32;
+            out.peer = RexNetPeerId::from_peer(&peer);
+            out.virtual_ip = title_id; // repurposed: title id
+        }
         Event::InviteReplied { peer, reply } => {
             out.kind = RexNetEventKind::InviteReplied as u32;
             out.peer = RexNetPeerId::from_peer(&peer);
@@ -634,6 +655,40 @@ unsafe fn send_command(handle: *mut RexNetHandle, cmd: Command) -> i32 {
     .unwrap_or(REXNET_ERR_ENGINE)
 }
 
+/// When the last event was handed out, in microseconds since [`quiet_origin`].
+static LAST_EVENT_US: AtomicU64 = AtomicU64::new(0);
+
+/// How long without an event before the pump may take the idle wait.
+const QUIET_AFTER: Duration = Duration::from_secs(2);
+
+fn quiet_origin() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+
+/// The idle wait [`rexnet_set_idle_wait_ms`] set; 0 = off.
+static IDLE_WAIT_MS: AtomicU32 = AtomicU32::new(0);
+
+/// How long [`rexnet_wait_event`] may block once no event has come for two
+/// seconds, in ms. It saves wakeups on a device that runs on a battery: an
+/// event still ends the wait at once. 0 (the default) keeps the caller's
+/// timeout; anything above a second is a second.
+#[no_mangle]
+pub extern "C" fn rexnet_set_idle_wait_ms(idle_ms: u32) {
+    IDLE_WAIT_MS.store(idle_ms.min(1000), Ordering::Relaxed);
+}
+
+/// The pump's wait. The caller's timeout, or the idle wait once no event has come for
+/// [`QUIET_AFTER`]: no game traffic, so no session in play. An event still wakes the pump at once;
+/// only the shim's housekeeping (join and invite timeouts) then runs less often.
+pub(crate) fn pump_wait_ms(asked_ms: u32, idle_ms: u32, quiet: Duration) -> u32 {
+    if idle_ms > asked_ms && quiet >= QUIET_AFTER {
+        idle_ms
+    } else {
+        asked_ms
+    }
+}
+
 /// Block the calling thread until an event is queued or `timeout_ms`
 /// elapses. Returns true if woken by an event. A wake with an empty queue is
 /// possible (the event was drained by another poll) and harmless.
@@ -650,9 +705,13 @@ pub unsafe extern "C" fn rexnet_wait_event(handle: *mut RexNetHandle, timeout_ms
         // The timeout's timer must be created INSIDE the runtime. Built as
         // block_on's argument it is constructed on the caller's thread with no runtime
         // entered, and tokio panics ("there is no reactor running") on every call; the
-        // pump then retried immediately and wrote 43 million panics to stdout (b172).
+        // pump then retried immediately and wrote 43 million panics to stdout.
         let wait = handle.evt_notify.notified();
-        let timeout = Duration::from_millis(timeout_ms as u64);
+        let quiet = quiet_origin().elapsed().saturating_sub(Duration::from_micros(
+            LAST_EVENT_US.load(Ordering::Relaxed),
+        ));
+        let timeout =
+            Duration::from_millis(pump_wait_ms(timeout_ms, IDLE_WAIT_MS.load(Ordering::Relaxed), quiet) as u64);
         handle
             .runtime
             .block_on(async move { tokio::time::timeout(timeout, wait).await })
@@ -677,6 +736,7 @@ pub unsafe extern "C" fn rexnet_poll_event(
         let Ok(mut rx) = handle.evt_rx.lock() else { return false };
         match rx.try_recv() {
             Ok(event) => {
+                LAST_EVENT_US.store(quiet_origin().elapsed().as_micros() as u64, Ordering::Relaxed);
                 fill_event(&mut *out, event);
                 true
             }
@@ -926,6 +986,22 @@ pub unsafe extern "C" fn rexnet_send_invite(
 }
 
 /// # Safety
+/// `handle` from [`rexnet_init`]; `peer` valid. Asks `peer` to invite
+/// us to their session; the answer arrives as an InviteReceived (yes) or an
+/// InviteReplied with reply 0 (no), and an undelivered ask as InviteFailed.
+#[no_mangle]
+pub unsafe extern "C" fn rexnet_ask_to_join(
+    handle: *mut RexNetHandle,
+    peer: *const RexNetPeerId,
+) {
+    with_handle(handle, |h| {
+        if let Some(peer) = peer.as_ref().and_then(RexNetPeerId::to_peer) {
+            let _ = h.cmd_tx.send(Command::AskToJoin { peer });
+        }
+    });
+}
+
+/// # Safety
 /// `handle` from [`rexnet_init`]; `peer` valid. Accepting also fetches the
 /// host's session descriptor (arrives as a SessionFound event).
 #[no_mangle]
@@ -1116,6 +1192,18 @@ pub unsafe extern "C" fn rexnet_shard_enable(handle: *mut RexNetHandle, cap: u16
     });
 }
 
+/// Keep a list of who is playing this other title (§17.3); they arrive as
+/// PLAYING_ELSEWHERE events. Our own title is ignored.
+///
+/// # Safety
+/// `handle` from [`rexnet_init`].
+#[no_mangle]
+pub unsafe extern "C" fn rexnet_watch_title(handle: *mut RexNetHandle, title_id: u32) {
+    with_handle(handle, |h| {
+        let _ = h.cmd_tx.send(Command::WatchTitle { title_id });
+    });
+}
+
 /// Enter the shard with this 16-byte id outright: an invite carried it, so
 /// the player wants to be where the host is. Enables the ambient shard if it
 /// was off. Taken as soon as the shard's descriptor is known.
@@ -1226,5 +1314,20 @@ unsafe fn slice_owned(ptr: *const u8, len: u32) -> Vec<u8> {
         Vec::new()
     } else {
         std::slice::from_raw_parts(ptr, len as usize).to_vec()
+    }
+}
+
+#[cfg(test)]
+mod pump_wait_tests {
+    use super::*;
+
+    #[test]
+    fn idle_wait_only_after_quiet_and_only_when_longer() {
+        let quiet = QUIET_AFTER;
+        let busy = QUIET_AFTER - Duration::from_millis(1);
+        assert_eq!(pump_wait_ms(16, 0, quiet), 16);
+        assert_eq!(pump_wait_ms(16, 250, busy), 16);
+        assert_eq!(pump_wait_ms(16, 250, quiet), 250);
+        assert_eq!(pump_wait_ms(16, 10, quiet), 16);
     }
 }

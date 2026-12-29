@@ -152,6 +152,19 @@
 #define REXNET_EVENT_INVITE_FAILED 27
 
 /**
+ * `peer` asks to be invited to our session (an InviteMsg::Ask).
+ * virtual_ip = their title id. Answer with rexnet_send_invite (yes) or
+ * rexnet_invite_reply(.., false) (no).
+ */
+#define REXNET_EVENT_JOIN_ASKED 28
+
+/**
+ * Somebody is playing a title we watch: peer, title id in `virtual_ip`, state
+ * in `flag`, seconds since they were heard there in `port`.
+ */
+#define REXNET_EVENT_PLAYING_ELSEWHERE 29
+
+/**
  * Return codes of the `-> int32_t` entry points: the call is non-blocking,
  * so this says only whether the command was taken, never how it went.
  */
@@ -294,6 +307,14 @@ struct RexNetHandle *rexnet_init(const struct RexNetConfig *cfg);
 void rexnet_shutdown(struct RexNetHandle *handle);
 
 /**
+ * How long [`rexnet_wait_event`] may block once no event has come for two
+ * seconds, in ms. It saves wakeups on a device that runs on a battery: an
+ * event still ends the wait at once. 0 (the default) keeps the caller's
+ * timeout; anything above a second is a second.
+ */
+void rexnet_set_idle_wait_ms(uint32_t idle_ms);
+
+/**
  * Block the calling thread until an event is queued or `timeout_ms`
  * elapses. Returns true if woken by an event. A wake with an empty queue is
  * possible (the event was drained by another poll) and harmless.
@@ -421,6 +442,14 @@ void rexnet_send_invite(struct RexNetHandle *handle, const struct RexNetPeerId *
 
 /**
  * # Safety
+ * `handle` from [`rexnet_init`]; `peer` valid. Asks `peer` to invite
+ * us to their session; the answer arrives as an InviteReceived (yes) or an
+ * InviteReplied with reply 0 (no), and an undelivered ask as InviteFailed.
+ */
+void rexnet_ask_to_join(struct RexNetHandle *handle, const struct RexNetPeerId *peer);
+
+/**
+ * # Safety
  * `handle` from [`rexnet_init`]; `peer` valid. Accepting also fetches the
  * host's session descriptor (arrives as a SessionFound event).
  */
@@ -534,6 +563,15 @@ void rexnet_stream_close(struct RexNetHandle *handle, uint64_t stream_id);
  * `handle` from [`rexnet_init`].
  */
 void rexnet_shard_enable(struct RexNetHandle *handle, uint16_t cap);
+
+/**
+ * Keep a list of who is playing this other title (§17.3); they arrive as
+ * PLAYING_ELSEWHERE events. Our own title is ignored.
+ *
+ * # Safety
+ * `handle` from [`rexnet_init`].
+ */
+void rexnet_watch_title(struct RexNetHandle *handle, uint32_t title_id);
 
 /**
  * Enter the shard with this 16-byte id outright: an invite carried it, so

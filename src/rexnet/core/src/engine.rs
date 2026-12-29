@@ -42,7 +42,7 @@ use libp2p::kad::store::MemoryStore;
 use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
-use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
+use libp2p::swarm::{DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{
     autonat, connection_limits, dcutr, gossipsub, identify, kad, mdns, relay, upnp, Multiaddr,
     PeerId, StreamProtocol, Swarm,
@@ -51,8 +51,12 @@ use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, Notify};
 
+use crate::elsewhere::{Elsewhere, Playing};
 use crate::friends::FriendStore;
-use crate::shard::{self, Candidate, Migration, Placement, ShardDesc, DEFAULT_SHARD_CAP};
+use crate::knock::{Knock, Knocks};
+use crate::address_book::{self, AddressBook};
+use crate::publish::Publisher;
+use crate::shard::{self, Candidate, Migration, ShardDesc, Sweep, DEFAULT_SHARD_CAP, SHARD_PLACES};
 use crate::subnet;
 use crate::tcp::{StreamHeader, StreamId, StreamInfo, StreamTable, STREAM_HEADER_LEN, STREAM_SCHEMA};
 use crate::crypto::{self, LocalKeyAgreement};
@@ -75,11 +79,14 @@ fn format_vip(vip: u32) -> String {
     )
 }
 
-/// Reduce a listen/external multiaddr to the bare `host:port` a player pastes
-/// into the direct-connect field. IPv6 is bracketed so the port stays
-/// unambiguous. Returns `None` for addresses without an ip+port pair (e.g. a
-/// relay circuit address), which are not directly dialable.
-fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
+fn is_circuit(addr: &Multiaddr) -> bool {
+    addr.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+}
+
+/// The bare `host:port` of an address's first leg: up to its first `/p2p`. For
+/// a relay circuit that is the RELAY's endpoint, never ours. IPv6 is bracketed
+/// so the port stays unambiguous.
+fn first_leg_endpoint(addr: &Multiaddr) -> Option<String> {
     let mut host: Option<String> = None;
     let mut port: Option<u16> = None;
     for proto in addr.iter() {
@@ -87,10 +94,21 @@ fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
             Protocol::Ip4(ip) => host = Some(ip.to_string()),
             Protocol::Ip6(ip) => host = Some(format!("[{ip}]")),
             Protocol::Udp(p) | Protocol::Tcp(p) => port = Some(p),
+            Protocol::P2p(_) => break,
             _ => {}
         }
     }
     Some(format!("{}:{}", host?, port?))
+}
+
+/// The bare `host:port` a player pastes into the direct-connect field. `None`
+/// for a relay circuit: its ip and port are the relay's, and a peer that dials
+/// them reaches the relay, not us.
+fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
+    if is_circuit(addr) {
+        return None;
+    }
+    first_leg_endpoint(addr)
 }
 
 /// Conservative "reachable from the public internet" test for a multiaddr:
@@ -98,6 +116,10 @@ fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
 /// Used so an auto relay reservation is only held on a peer other NAT'd peers
 /// could actually reach us through.
 fn multiaddr_is_global(addr: &Multiaddr) -> bool {
+    // A circuit's IP is its relay's: reachable through, not at.
+    if is_circuit(addr) {
+        return false;
+    }
     for proto in addr.iter() {
         match proto {
             Protocol::Ip4(ip) => {
@@ -176,20 +198,40 @@ const RELAY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// A couple is enough redundancy for DCUtR to find a rendezvous path; more
 /// would turn a large swarm into an N-squared reservation storm.
 const MAX_AUTO_RELAYS: usize = 2;
+/// As many again on RexNet peers. A public relay cuts a circuit after two minutes
+/// or 128 KiB; a player's carries a game (`rexnet_relay_config`). Public ones
+/// answer first, so they must not use up the places.
+const MAX_PLAYER_RELAYS: usize = 2;
 
 const SHARD_RESCAN_INTERVAL: Duration = Duration::from_secs(20);
-/// How long to keep looking after a fruitless sweep before founding a shard.
-///
-/// The sweep can finish before a peer that is already up has connected and
-/// identified -- on LAN that gap was measured at ~6 s -- and a node that founds
-/// a shard inside that window abandons it moments later when the peer's
-/// descriptor finally arrives. Convergence handles the collision correctly, but
-/// every hop re-rolls the shard id and therefore the subnet, re-addressing the
-/// whole membership for nothing.
-///
-/// Costs a node that really is alone a short wait before ambient presence
-/// starts; it blocks nothing else, and friend invites do not go through here.
-const SHARD_CREATE_GRACE: Duration = Duration::from_secs(10);
+/// How long one DHT provider sweep may walk before it is finished where it
+/// stands (`shard::sweep_step`). Under the rescan interval, so the rescan after
+/// the one that started a sweep ends it; kad's own query timeout is 60 s.
+const SHARD_SWEEP_BUDGET: Duration = Duration::from_secs(15);
+/// How long after entering a main shard a node still gives way when it is over
+/// its cap. Later than this it belongs there, and the newcomers move on.
+const SHARD_NEWCOMER: Duration = Duration::from_secs(180);
+/// A beat sent because somebody came into reach of the shard: this long after they
+/// did, and no closer than `beat_gap` to the last one.
+const BEAT_GREETING: Duration = Duration::from_millis(500);
+
+/// Two beats of one node are this far apart. A beat reaches every member, so the
+/// gap grows with the shard: 2 s for a few, 12 s for a full one.
+fn beat_gap(members: usize) -> Duration {
+    Duration::from_secs(2 + members as u64 / 25)
+}
+
+/// Known peers dialled in one go while we hold few RexNet connections.
+const BOOK_DIALS: usize = 8;
+/// An unreached shard member is dialled again on this backoff.
+const MEMBER_RETRY_FIRST: Duration = Duration::from_secs(15);
+const MEMBER_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Signed records handed over in one introduction.
+const INTRODUCTIONS: usize = 32;
+/// RexNet peers asked for introductions on each rescan.
+const INTRODUCERS_PER_RESCAN: usize = 2;
+/// Players of another title asked per DHT search for it.
+const ELSEWHERE_ASKED: usize = 3;
 /// Below this many members, migrate without the jitter roll. Jitter exists to
 /// stop a large shard stampeding into another one; with a handful of members
 /// there is no stampede to prevent, and the roll just leaves two players
@@ -242,10 +284,10 @@ const RETRY_JITTER: f64 = 0.2;
 /// Sources whose frames are held before they map to a peer. Bounds what an
 /// unmapped sender -- or a flood of them -- can make us hold.
 const ORPHAN_SOURCES_MAX: usize = 64;
-/// Our own reachability record (`protocol::peer_key`) is published at each
-/// heartbeat until a DHT node stores it, then refreshed every ten minutes so
-/// new addresses and lost stores recover (kad's own republish is 12 h).
-const OWN_KEY_REPUBLISH: Duration = Duration::from_secs(600);
+/// How long a source whose frame opened under no peer's keys waits before
+/// its next frame is tried again. Bounds the trial decryptions a stranger --
+/// or a flood of them -- can cost us.
+const ROAM_RETRY: Duration = Duration::from_millis(250);
 /// A relay that refused or failed our reservation is not picked again for this long.
 const AUTO_RELAY_BACKOFF: Duration = Duration::from_secs(600);
 /// UPnP lease on the game socket, renewed at half-life as libp2p-upnp does.
@@ -265,7 +307,7 @@ const QUIC_AVOID: Duration = Duration::from_secs(60);
 /// Validated routes to peers we have spoken to, for a recovery dial that
 /// needs no lookup: bounded, and forgotten after a while unused.
 const ROUTE_CACHE_TTL: Duration = Duration::from_secs(600);
-const ROUTE_CACHE_PEERS: usize = MAX_ESTABLISHED_CONNECTIONS as usize;
+const ROUTE_CACHE_PEERS: usize = 256;
 const ROUTE_CACHE_ADDRS: usize = 8;
 
 struct PeerRoutes {
@@ -388,7 +430,7 @@ const FRIEND_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Datagrams held per peer while its game-plane punch completes, and how long
 /// they stay worth sending.
 ///
-/// A title resolves a peer's address and immediately sends to it -- Fable 2
+/// A title resolves a peer's address and immediately sends to it -- one
 /// fires its join handshake in the same millisecond as XNetXnAddrToInAddr --
 /// but the punch needs a round trip. Dropping what arrives in that window
 /// loses the *first* message of a conversation, which is invariably the one
@@ -444,6 +486,8 @@ const PROBE_ROUNDS: u32 = 50;
 #[derive(Debug)]
 pub enum Command {
     SetPresence { title_id: u32, state: u8, rich: Vec<u8> },
+    /// Keep a list of who plays this other title (§17.3).
+    WatchTitle { title_id: u32 },
     /// Change the self-asserted display name at runtime (overlay rename);
     /// re-pushes presence so friends see it immediately.
     SetDisplayName { name: String },
@@ -451,6 +495,9 @@ pub enum Command {
     ConnectManual { multiaddr: String },
     /// Invite `peer` to the current local session (§8.3).
     SendInvite { peer: PeerId },
+    /// Ask `peer` to invite us to their session (InviteMsg::Ask). Their answer is an
+    /// ordinary Offer (accepted) or a declining Reply; nothing here joins.
+    AskToJoin { peer: PeerId },
     /// Reply to a received invite. Accepting also fetches the host's
     /// session descriptor so the shim can build join material.
     InviteReply { peer: PeerId, accept: bool },
@@ -522,6 +569,10 @@ pub enum Event {
     /// We left a title shard (data = shard id).
     ShardLeft { shard_id: [u8; 16] },
     InviteReceived { peer: PeerId, title_id: u32, session_id: [u8; 16] },
+    /// `peer` asks us to invite them to our session (InviteMsg::Ask).
+    JoinAsked { peer: PeerId, title_id: u32 },
+    /// Somebody is playing a title we watch, last heard there `age` seconds ago.
+    PlayingElsewhere { peer: PeerId, title_id: u32, state: u8, age: u16 },
     /// reply: 1 = accepted, 0 = declined.
     InviteReplied { peer: PeerId, reply: u8 },
     /// An invite or reply to `peer` was not delivered after its retry, or
@@ -635,7 +686,7 @@ struct SessionQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionDescMsg {
-    schema: u8, // = 1
+    schema: u8, // 1 = join material; 2 = listing, session_id zeroed
     session_id: [u8; 16],
     title_id: u32,
     slots_total: u8,
@@ -684,6 +735,10 @@ enum FriendMsg {
 enum InviteMsg {
     Offer { schema: u8, title_id: u32, session_id: [u8; 16], expires_unix: u64 },
     Reply { schema: u8, session_id: [u8; 16], accept: bool },
+    /// The sender asks to be invited to our session. Answered with an Offer (yes) or a
+    /// Reply { accept: false } (no). APPENDED, so it decodes nowhere older: an older peer fails
+    /// the request and the sender hears InviteFailed after the retry.
+    Ask { schema: u8, title_id: u32 },
 }
 
 /// Generic delivery ack for one-shot protocol messages.
@@ -744,6 +799,27 @@ struct ShardQuery {
     title_id: u32,
 }
 
+/// Introductions over `/rexnet/peers/1.0.0`. Both sides give their own signed
+/// address record; the answer adds those of shard members the asker may not know.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PeersQuery {
+    schema: u8, // = 1
+    title_id: u32,
+    record: Option<Vec<u8>>,
+    /// Who is playing `title_id`, instead of introductions to them.
+    #[serde(default)]
+    who_plays: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PeersReply {
+    schema: u8, // = 1
+    records: Vec<Vec<u8>>,
+    /// The answer to `who_plays`.
+    #[serde(default)]
+    playing: Vec<Playing>,
+}
+
 /// Ceiling on concurrently established connections.
 ///
 /// The public DHT crawl is unbounded by nature: it dials whatever routing
@@ -753,15 +829,13 @@ struct ShardQuery {
 /// substreams attempts has been exceeded") — a limit that is per-connection
 /// but reached far sooner when thousands of connections are cycling.
 ///
-/// The budget only has to cover what RexNet actually needs: a warm shard is
-/// capped at 24 members (SHARD_WARM_CONNECT_LIMIT), plus friends, plus a
-/// working DHT routing table. 192 leaves generous headroom for all of that
-/// while stopping the crawl from growing without bound.
-const MAX_ESTABLISHED_CONNECTIONS: u32 = 192;
-/// Inbound is capped lower than the total: an unsolicited peer must never be
-/// able to fill the table and crowd out the outbound dials we chose to make
-/// (shard members, friends, a peer we are joining).
-const MAX_ESTABLISHED_INCOMING: u32 = 64;
+/// This caps the crawl only. A RexNet player is exempt (`Engine::admit`): a DHT
+/// walk must never be the reason a shard member or a friend cannot connect.
+const MAX_ESTABLISHED_OUTGOING: u32 = 160;
+/// Inbound: a full shard, and 64 peers we know nothing of yet. The library counts
+/// the players already let in, so without their places a well-connected node
+/// refuses every newcomer, who is a stranger until it identifies.
+const MAX_ESTABLISHED_INCOMING: u32 = SHARD_PLACES as u32 + 64;
 
 /// Messages from the per-stream pump tasks back into the engine.
 ///
@@ -1040,6 +1114,7 @@ struct Behaviour {
     friend: request_response::cbor::Behaviour<FriendMsg, Ack>,
     invite: request_response::cbor::Behaviour<InviteMsg, Ack>,
     shard: request_response::cbor::Behaviour<ShardQuery, Option<ShardDesc>>,
+    peers: request_response::cbor::Behaviour<PeersQuery, PeersReply>,
     /// Guest TCP (§18) *and* the degraded game plane (§14). Raw libp2p
     /// streams rather than request-response protocols: a guest stream socket
     /// needs ordered bytes, and the tunnel needs a carrier whose cost does
@@ -1068,6 +1143,13 @@ type RelayStrangers = Arc<std::sync::Mutex<HashSet<PeerId>>>;
 /// ([`Engine::evict_relay_stranger`]), which drops the reservation with it.
 fn rexnet_relay_config(strangers: RelayStrangers) -> relay::Config {
     let mut config = relay::Config::default();
+    // libp2p's circuit lasts two minutes and 128 KiB, enough to arrange a punch. A
+    // pair whose punch fails plays over the circuit, so it must outlast a session.
+    // What we give away is held by the number of circuits instead.
+    config.max_circuit_duration = Duration::from_secs(4 * 60 * 60);
+    config.max_circuit_bytes = 512 * 1024 * 1024;
+    config.max_circuits = 8;
+    config.max_circuits_per_peer = 2;
     // First, so a refused stranger does not spend anyone's rate budget.
     config.reservation_rate_limiters.insert(
         0,
@@ -1083,25 +1165,33 @@ fn rexnet_relay_config(strangers: RelayStrangers) -> relay::Config {
 /// `Runtime::block_on`).
 pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandles, BoxError> {
     let peer_id = keypair.public().to_peer_id();
+    let record_key = keypair.clone();
     let relay_strangers = RelayStrangers::default();
     let relay_gate = relay_strangers.clone();
 
-    let mut swarm = libp2p::SwarmBuilder::with_existing_identity(keypair)
+    let builder = libp2p::SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
             libp2p::tcp::Config::default().nodelay(true),
             libp2p::noise::Config::new,
             libp2p::yamux::Config::default,
         )?
-        .with_quic()
-        .with_dns()?
+        .with_quic();
+    // Android has no /etc/resolv.conf, so the system DNS configuration with_dns() reads fails
+    // and the whole engine with it. DNS resolves bootstrap multiaddrs and manual dials by host
+    // name; LAN play needs none.
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.with_dns()?;
+    #[cfg(target_os = "android")]
+    let builder = builder.with_dns_config(libp2p::dns::ResolverConfig::default(), libp2p::dns::ResolverOpts::default());
+    let mut swarm = builder
         .with_relay_client(libp2p::noise::Config::new, libp2p::yamux::Config::default)?
         .with_behaviour(|key, relay_client| {
             let local_id = key.public().to_peer_id();
             Ok(Behaviour {
                 limits: connection_limits::Behaviour::new(
                     connection_limits::ConnectionLimits::default()
-                        .with_max_established(Some(MAX_ESTABLISHED_CONNECTIONS))
+                        .with_max_established_outgoing(Some(MAX_ESTABLISHED_OUTGOING))
                         .with_max_established_incoming(Some(MAX_ESTABLISHED_INCOMING))
                         // One connection per peer is all we ever need, and it
                         // stops a peer opening many in parallel.
@@ -1171,6 +1261,13 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
                 shard: request_response::cbor::Behaviour::new(
                     [(
                         StreamProtocol::new(crate::protocol::SHARD),
+                        ProtocolSupport::Full,
+                    )],
+                    request_response::Config::default(),
+                ),
+                peers: request_response::cbor::Behaviour::new(
+                    [(
+                        StreamProtocol::new(crate::protocol::PEERS),
                         ProtocolSupport::Full,
                     )],
                     request_response::Config::default(),
@@ -1335,8 +1432,15 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             inflight_friend: HashMap::new(),
             unsupported_reported: HashSet::new(),
             peer_lookups: HashMap::new(),
-            own_key_query: None,
-            own_key_at: None,
+            publisher: Publisher::default(),
+            record_key,
+            book: AddressBook::load(&config.data_dir, unix_now()),
+            inbound: HashSet::new(),
+            introducers: HashSet::new(),
+            elsewhere: Elsewhere::default(),
+            elsewhere_searches: HashMap::new(),
+            elsewhere_asks: HashMap::new(),
+            member_retry_at: HashMap::new(),
             lookup_retry_at: HashMap::new(),
             bootstrap_peers,
             auto_relay_backoff: HashMap::new(),
@@ -1357,13 +1461,20 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             shard_candidates: HashMap::new(),
             shard_preferred: None,
             pending_shard_search: None,
+            shard_sweep_started: None,
             pending_shard_queries: HashMap::new(),
             shard_member_peers: HashSet::new(),
             shard_member_heard: HashMap::new(),
+            shard_member_state: HashMap::new(),
             shard_hosts: std::collections::BTreeMap::new(),
             readdress_deferred: false,
-            shard_reachable_attempted: HashSet::new(),
-            shard_swept_at: None,
+            pinned_local_vip: None,
+            shard_query_unanswered: HashSet::new(),
+            beat_sent: None,
+            beat_due: None,
+            knocks: Knocks::default(),
+            member_dials: HashSet::new(),
+            shard_entered_at: None,
             last_shard_move: None,
             listen_addrs: Vec::new(),
             external_ips: Vec::new(),
@@ -1375,6 +1486,7 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             peer_by_vip: HashMap::new(),
             pending_datagrams: HashMap::new(),
             orphan_frames: HashMap::new(),
+            roam_tried: HashMap::new(),
             punch_deadline: HashMap::new(),
             streams: StreamTable::new(),
             stream_writers: HashMap::new(),
@@ -1460,9 +1572,24 @@ struct Engine {
     unsupported_reported: HashSet<(PeerId, &'static str)>,
     /// DHT lookups for one peer's own reachability record, by query.
     peer_lookups: HashMap<kad::QueryId, PeerId>,
-    /// The publish of our own record in flight, and when one last stuck.
-    own_key_query: Option<kad::QueryId>,
-    own_key_at: Option<Instant>,
+    /// Our DHT records and when each is next due.
+    publisher: Publisher<kad::RecordKey, kad::QueryId>,
+    /// Signs our own address record.
+    record_key: Keypair,
+    /// RexNet peers we know how to reach.
+    book: AddressBook,
+    /// Open connections the other side dialled.
+    inbound: HashSet<libp2p::swarm::ConnectionId>,
+    /// Connected peers that answer introductions.
+    introducers: HashSet<PeerId>,
+    /// Players of the other titles we watch.
+    elsewhere: Elsewhere,
+    /// DHT searches for a watched title, and how many players each has asked.
+    elsewhere_searches: HashMap<kad::QueryId, (u32, usize)>,
+    /// `who_plays` questions without an answer yet, and the title each is about.
+    elsewhere_asks: HashMap<request_response::OutboundRequestId, u32>,
+    /// Backoff for dials of shard members and known peers.
+    member_retry_at: HashMap<PeerId, (Instant, Duration)>,
     /// Per-peer backoff for lookups and dials of peers that stay away.
     lookup_retry_at: HashMap<PeerId, (Instant, Duration)>,
     /// Configured bootstrap nodes: never relays, never friends, never announced.
@@ -1509,6 +1636,8 @@ struct Engine {
     /// soon as its descriptor is known, cleared once we are in it.
     shard_preferred: Option<[u8; 16]>,
     pending_shard_search: Option<(kad::QueryId, Vec<PeerId>)>,
+    /// When the sweep in `pending_shard_search` started.
+    shard_sweep_started: Option<Instant>,
     pending_shard_queries: HashMap<OutboundRequestId, PeerId>,
     /// Peer ids heard on our shard topic. Larger than the gossipsub mesh:
     /// these are everyone in the shard, not just who we relay through.
@@ -1516,6 +1645,8 @@ struct Engine {
     shard_member_peers: HashSet<PeerId>,
     /// When each member was last heard (beat or descriptor), for the prune.
     shard_member_heard: HashMap<PeerId, Instant>,
+    /// The state each member last stated, for players of other titles who ask.
+    shard_member_state: HashMap<PeerId, u8>,
     /// The shard's host table, ourselves included: rebuilt from the whole
     /// membership by `readdress_all`, extended one newcomer at a time
     /// without moving anyone while a game is up. Every shard address is
@@ -1525,16 +1656,22 @@ struct Engine {
     /// Membership changed while addresses were pinned by a game; the full
     /// table is rebuilt once no game is in progress.
     readdress_deferred: bool,
-    /// Shard members we have already tried to make reachable, so a 30 s
-    /// heartbeat does not re-dial or re-query them every time.
-    shard_reachable_attempted: HashSet<PeerId>,
-    /// Set once a provider sweep has completed. Guards shard *creation*:
-    /// without it the first rescan tick (which fires immediately) would
-    /// create a shard before discovery had a chance to answer, so every node
-    /// would found its own and the population would start fully fragmented.
-    /// When the last provider sweep finished, or `None` if none has. Doubles
-    /// as the swept flag so the two cannot drift apart.
-    shard_swept_at: Option<Instant>,
+    /// Our own address, held through a shard move made while a game is up
+    /// (`shard_enter` / `shard_leave` under `game_in_progress`): the guest's
+    /// session was opened on it. Released by the next `readdress_all`.
+    pinned_local_vip: Option<u32>,
+    /// Peers whose shard query failed: asked again when a connection to them
+    /// comes up by any path.
+    shard_query_unanswered: HashSet<PeerId>,
+    /// The last shard beat, and one owed to a newcomer before the next heartbeat.
+    beat_sent: Option<Instant>,
+    beat_due: Option<Instant>,
+    /// Members asked over the shard to dial us, and those we answered.
+    knocks: Knocks,
+    /// Members being dialled, until they identify or the dial fails.
+    member_dials: HashSet<PeerId>,
+    /// When we entered the current shard.
+    shard_entered_at: Option<Instant>,
     /// Migration rate limiting (§17.3.3). Direction is unconditional, so this
     /// is the only thing standing between a rescan and a stampede.
     last_shard_move: Option<Instant>,
@@ -1564,6 +1701,9 @@ struct Engine {
     /// Inbound frames from an endpoint we have not mapped to a peer yet,
     /// keyed by source address. Delivered once the punch completes.
     orphan_frames: HashMap<SocketAddr, Vec<(Instant, Vec<u8>)>>,
+    /// Unmapped sources whose last frame opened under no ready peer's keys,
+    /// and when (`roam_game_endpoint`).
+    roam_tried: HashMap<SocketAddr, Instant>,
     /// When each in-flight punch stops being worth waiting for.
     punch_deadline: HashMap<PeerId, Instant>,
     /// Live guest TCP connections (§18).
@@ -1648,6 +1788,8 @@ impl Engine {
             self.pending_friend_msgs.insert(peer, (msg, Instant::now()));
         }
         self.announce_local_address();
+        let own = kad::RecordKey::new(&crate::protocol::peer_key(self.swarm.local_peer_id()));
+        self.publisher.add(own, Instant::now());
 
         // Every timer starts one period out. A `tokio::time::interval` fires
         // at once, and seven of them firing together at startup -- before a
@@ -1684,10 +1826,15 @@ impl Engine {
                 _ = heartbeat.tick() => {
                     self.push_presence(None);
                     self.shard_beat();
-                    self.publish_own_key();
+                    self.book.save();
                 }
                 _ = friend_retry.tick() => self.retry_deferred_messages(),
-                _ = recovery_tick.tick() => self.maintain_recoveries(),
+                _ = recovery_tick.tick() => {
+                    self.maintain_recoveries();
+                    if self.beat_due.is_some_and(|due| Instant::now() >= due) {
+                        self.shard_beat();
+                    }
+                }
                 _ = punch_watchdog.tick() => self.watchdog(),
                 _ = shard_status.tick() => self.log_shard_status(),
                 _ = relay_check.tick() => {
@@ -1701,6 +1848,9 @@ impl Engine {
                     // completes, so a slow DHT does not stall placement.
                     self.shard_settle();
                     self.shard_discover();
+                    self.ask_for_introductions();
+                    self.look_elsewhere();
+                    self.dial_known_peers();
                 }
             }
         }
@@ -1775,7 +1925,10 @@ impl Engine {
             .all_peers()
             .filter(|(_, topics)| topics.iter().any(|t| **t == hash))
             .count();
-        u16::try_from(peers.saturating_add(1)).unwrap_or(u16::MAX)
+        // Topic peers are only the ones we are connected to; a large shard is
+        // known by who has been heard.
+        let heard = self.shard_member_peers.len();
+        u16::try_from(peers.max(heard).saturating_add(1)).unwrap_or(u16::MAX)
     }
 
     /// Subscribe to a shard's topic and advertise ourselves as a provider so
@@ -1812,11 +1965,52 @@ impl Engine {
     /// Dial on what is known and look the peer up both ways: its own
     /// reachability record and the closest-peers walk.
     fn seek_peer(&mut self, peer: PeerId) {
-        if let Err(err) = self.swarm.dial(peer) {
-            tracing::debug!(%peer, %err, "dial failed; trying DHT");
-        }
+        self.dial_peer(peer);
+        self.knock(peer);
         self.lookup_peer(peer);
         self.swarm.behaviour_mut().kad.get_closest_peers(peer);
+    }
+
+    /// Ask a shard member we are not connected to, over the shard's gossip, to
+    /// dial us. Only one heard on the shard: anybody else would not hear it.
+    fn knock(&mut self, peer: PeerId) {
+        let now = Instant::now();
+        if self.connected.contains(&peer)
+            || !self.shard_member_peers.contains(&peer)
+            || !self.knocks.may_send(&peer, now)
+        {
+            return;
+        }
+        let (Some(current), Some(record)) = (self.current_shard.as_ref(), self.own_record()) else {
+            return;
+        };
+        let topic = gossipsub::IdentTopic::new(crate::protocol::knock_topic(&current.shard_id));
+        let Ok(bytes) = postcard::to_allocvec(&Knock { schema: 1, to: peer.to_bytes(), record }) else {
+            return;
+        };
+        // Refused while every neighbour runs a build that does not carry knocks.
+        match self.swarm.behaviour_mut().gossipsub.publish(topic, bytes) {
+            Ok(_) => {
+                tracing::debug!(%peer, "knocked for a shard member");
+                self.knocks.sent(peer, now);
+            }
+            Err(err) => tracing::debug!(%peer, %err, "knock not sent"),
+        }
+    }
+
+    /// A member cannot reach us and asks to be dialled.
+    fn knocked(&mut self, from: PeerId, data: &[u8]) {
+        let Ok(knock) = postcard::from_bytes::<Knock>(data) else { return };
+        if knock.schema != 1
+            || knock.to != self.swarm.local_peer_id().to_bytes()
+            || self.connected.contains(&from)
+            || !self.knocks.answer(from, Instant::now())
+        {
+            return;
+        }
+        tracing::info!(peer = %from, "a shard member cannot reach us; dialling them");
+        self.learn_records(vec![knock.record]);
+        self.dial_peer(from);
     }
 
     /// Find one peer's addresses through its own reachability record. One
@@ -1830,18 +2024,182 @@ impl Engine {
         self.peer_lookups.insert(id, peer);
     }
 
-    /// Our own reachability record, so friends holding only our peer id can
-    /// find us: at every heartbeat until one DHT node has stored it, then at
-    /// OWN_KEY_REPUBLISH.
-    fn publish_own_key(&mut self) {
-        if self.own_key_query.is_some() || !own_key_due(self.own_key_at, Instant::now()) {
+    /// This peer is a player: the connection limits that hold the DHT crawl back
+    /// do not apply to it.
+    fn admit(&mut self, peer: &PeerId) {
+        self.swarm.behaviour_mut().limits.bypass_peer_id(peer);
+    }
+
+    /// Dial on every address held: the book's, and what kad, mdns and identify
+    /// know. False when there is nothing to dial.
+    fn dial_peer(&mut self, peer: PeerId) -> bool {
+        self.admit(&peer);
+        let opts = DialOpts::peer_id(peer)
+            .condition(PeerCondition::DisconnectedAndNotDialing)
+            .addresses(self.book.addresses(&peer))
+            .extend_addresses_through_behaviour()
+            .build();
+        match self.swarm.dial(opts) {
+            // Connected, or a dial is already under way.
+            Ok(()) | Err(DialError::DialPeerConditionFalse(_)) => true,
+            Err(err) => {
+                tracing::debug!(%peer, %err, "dial not started");
+                false
+            }
+        }
+    }
+
+    /// Publish what is due: our own reachability record, the shard's, and the
+    /// session's and relay's when we have them.
+    fn publish_due(&mut self) {
+        let now = Instant::now();
+        for key in self.publisher.due(now) {
+            match self.swarm.behaviour_mut().kad.start_providing(key.clone()) {
+                Ok(id) => self.publisher.started(&key, id),
+                Err(err) => {
+                    tracing::warn!(%err, "provider record publish failed");
+                    self.publisher.refused(&key, now);
+                }
+            }
+        }
+    }
+
+    /// The ways in to us changed: the DHT records carry the old ones, and so
+    /// does the signed record other players hold.
+    fn addresses_changed(&mut self) {
+        self.publisher.addresses_changed(Instant::now());
+        let peers: Vec<PeerId> = self.introducers.iter().copied().collect();
+        for peer in peers {
+            self.introduce(peer);
+        }
+    }
+
+    /// Our own signed record: the confirmed ways in, or the local ones when
+    /// none is confirmed yet (a LAN has no other kind).
+    fn own_record(&self) -> Option<Vec<u8>> {
+        let external: Vec<Multiaddr> = self.swarm.external_addresses().cloned().collect();
+        let addrs = if external.is_empty() { &self.listen_addrs } else { &external };
+        address_book::own_record(&self.record_key, addrs)
+    }
+
+    /// Give `peer` our record and ask for those of other members.
+    fn introduce(&mut self, peer: PeerId) {
+        let query = PeersQuery { schema: 1, title_id: self.title_id, record: self.own_record(), who_plays: false };
+        self.swarm.behaviour_mut().peers.send_request(&peer, query);
+    }
+
+    /// Ask a few connected peers, at random, who else is here.
+    fn ask_for_introductions(&mut self) {
+        use rand::seq::IteratorRandom;
+        let some =
+            self.introducers.iter().copied().choose_multiple(&mut rand::thread_rng(), INTRODUCERS_PER_RESCAN);
+        for peer in some {
+            self.introduce(peer);
+        }
+    }
+
+    /// For each title we watch: ask one connected player who is in it, and with
+    /// no fresh word of anybody, look its players up in the DHT.
+    fn look_elsewhere(&mut self) {
+        use rand::seq::IteratorRandom;
+        for title_id in self.elsewhere.watched() {
+            let someone = self.introducers.iter().copied().choose(&mut rand::thread_rng());
+            if let Some(peer) = someone {
+                self.ask_who_plays(peer, title_id);
+            }
+            if self.elsewhere.search_due(title_id, Instant::now()) {
+                let key = kad::RecordKey::new(&crate::protocol::shard_key(title_id));
+                let id = self.swarm.behaviour_mut().kad.get_providers(key);
+                self.elsewhere_searches.insert(id, (title_id, 0));
+            }
+        }
+    }
+
+    fn ask_who_plays(&mut self, peer: PeerId, title_id: u32) {
+        let query = PeersQuery { schema: 1, title_id, record: None, who_plays: true };
+        let id = self.swarm.behaviour_mut().peers.send_request(&peer, query);
+        self.elsewhere_asks.insert(id, title_id);
+    }
+
+    /// Our own shard as we hear it, ourselves included, for a player of another title.
+    fn playing_here(&self) -> Vec<Playing> {
+        let now = Instant::now();
+        if self.current_shard.is_none() {
+            return Vec::new();
+        }
+        let us = Playing::new(self.swarm.local_peer_id(), self.my_presence.state, now, now);
+        std::iter::once(us)
+            .chain(self.shard_member_peers.iter().filter_map(|peer| {
+                let state = *self.shard_member_state.get(peer)?;
+                Some(Playing::new(peer, state, *self.shard_member_heard.get(peer)?, now))
+            }))
+            .collect()
+    }
+
+    /// What we tell a peer that asks: ourselves, then members of our shard in a
+    /// random order, so repeated asks cover a large shard.
+    fn introductions_for(&self, asker: PeerId) -> Vec<Vec<u8>> {
+        use rand::seq::SliceRandom;
+        let mut members: Vec<PeerId> =
+            self.shard_member_peers.iter().filter(|p| **p != asker).copied().collect();
+        members.shuffle(&mut rand::thread_rng());
+        let mut records: Vec<Vec<u8>> = self.own_record().into_iter().collect();
+        records.extend(self.book.records(&members, INTRODUCTIONS, unix_now()));
+        records
+    }
+
+    /// Take the records a peer handed over.
+    fn learn_records(&mut self, records: Vec<Vec<u8>>) {
+        let now = unix_now();
+        let local = *self.swarm.local_peer_id();
+        let mut learned = 0;
+        for record in records.iter().take(INTRODUCTIONS + 1) {
+            let Some((peer, moved)) = self.book.learn(record, now).filter(|(p, _)| *p != local) else {
+                continue;
+            };
+            learned += 1;
+            self.admit(&peer);
+            // A new address is worth a dial now, whatever the old one's backoff.
+            if moved {
+                self.member_retry_at.remove(&peer);
+            }
+        }
+        if learned != 0 {
+            tracing::debug!(learned, "introduced to shard members");
+            self.dial_known_peers();
+        }
+    }
+
+    /// With few RexNet connections, dial the peers the book knows: shard members
+    /// first, then whoever was reached most recently.
+    fn dial_known_peers(&mut self) {
+        if !self.shard_enabled || self.links() >= SHARD_WARM_CONNECT_LIMIT {
             return;
         }
         let local = *self.swarm.local_peer_id();
-        let key = kad::RecordKey::new(&crate::protocol::peer_key(&local));
-        match self.swarm.behaviour_mut().kad.start_providing(key) {
-            Ok(id) => self.own_key_query = Some(id),
-            Err(err) => tracing::warn!(%err, "own reachability record publish failed"),
+        let mut known: Vec<PeerId> = self.shard_member_peers.iter().copied().collect();
+        known.extend(self.book.best(address_book::BOOK_PEERS));
+        let wanted = BOOK_DIALS.min(SHARD_WARM_CONNECT_LIMIT - self.links());
+        let now = Instant::now();
+        let mut dialled = 0;
+        for peer in known {
+            if dialled >= wanted {
+                break;
+            }
+            if peer == local
+                || self.connected.contains(&peer)
+                || self.book.addresses(&peer).is_empty()
+                || !retry_due(&mut self.member_retry_at, peer, now, MEMBER_RETRY_FIRST, MEMBER_RETRY_MAX)
+            {
+                continue;
+            }
+            if self.dial_peer(peer) {
+                self.member_dials.insert(peer);
+                dialled += 1;
+            }
+        }
+        if dialled != 0 {
+            tracing::debug!(dialled, "dialling known peers");
         }
     }
 
@@ -1931,6 +2289,16 @@ impl Engine {
     /// for the next one. One path for both directions: the inviter's
     /// connection can be gone by the time the human has answered, and a
     /// reply sent blind then was lost exactly as the first offer used to be.
+    /// An Offer or Ask from another game (its XEX title id, which every build of one game shares) is
+    /// never surfaced: it is turned down at once, as a player's no is, so the sender is told.
+    fn decline_other_title(&mut self, peer: PeerId, title_id: u32) {
+        tracing::info!(
+            %peer, theirs = %format!("{:08X}", title_id), ours = %format!("{:08X}", self.title_id),
+            "invite/ask from another title declined"
+        );
+        self.invite_send(peer, InviteMsg::Reply { schema: 1, session_id: [0; 16], accept: false });
+    }
+
     fn invite_send(&mut self, peer: PeerId, msg: InviteMsg) {
         let pending = PendingInvite { msg, queued: Instant::now(), attempts: 0 };
         if self.connected.contains(&peer) {
@@ -1971,11 +2339,12 @@ impl Engine {
             tracing::warn!(%err, "shard topic subscribe failed");
             return;
         }
-        let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
-        if let Err(err) = self.swarm.behaviour_mut().kad.start_providing(key) {
-            // Non-fatal: we are still in the shard, just harder to discover.
-            tracing::warn!(%err, "shard provider record publish failed");
+        let knocks = gossipsub::IdentTopic::new(crate::protocol::knock_topic(&desc.shard_id));
+        if let Err(err) = self.swarm.behaviour_mut().gossipsub.subscribe(&knocks) {
+            tracing::warn!(%err, "knock topic subscribe failed");
         }
+        self.publisher.add(shard_record(self.title_id), Instant::now());
+        self.shard_entered_at = Some(Instant::now());
         tracing::info!(
             shard = %hex16(&desc.shard_id), created_at = desc.created_at,
             "joined shard"
@@ -1984,8 +2353,21 @@ impl Engine {
             self.shard_preferred = None;
         }
         self.emit(Event::ShardJoined { shard_id: desc.shard_id });
-        self.current_shard = Some(desc);
-        self.readdress_all();
+        if self.game_in_progress() {
+            // ENTERED MID-GAME, NOBODY MOVES. Every address we hold -- ours and
+            // each peer's -- is in the guest's live sockets, so the table is
+            // kept and only newcomers are placed (beside the addresses already
+            // on this shard's /24); the full re-derivation waits for the game
+            // to end, as for a member arriving mid-game.
+            self.pin_local_vip();
+            self.shard_hosts = self.pinned_hosts_on(&desc.shard_id);
+            self.current_shard = Some(desc);
+            self.readdress_deferred = true;
+            tracing::info!("shard entered while a game is up; addresses kept until it ends");
+        } else {
+            self.current_shard = Some(desc);
+            self.readdress_all();
+        }
         // Say so at once rather than at the next heartbeat, so the members we are
         // already connected to place us on the /24 before anyone dials.
         self.shard_beat();
@@ -1995,15 +2377,19 @@ impl Engine {
         }
     }
 
-    /// A session is up and addresses must not move: we host one, a peer is
-    /// in one with us by invite (for INVITE_DEFER_MAX), or a peer exchanged
+    /// A partner holds our addresses and they must not move: a peer is in a
+    /// session with us by invite (for INVITE_DEFER_MAX), or a peer exchanged
     /// title datagrams with us inside TITLE_TRAFFIC_WINDOW. A warmed or
     /// tunnelled game plane that carries nothing is not a game: counting it
     /// pinned every shard member's address for as long as the shard lived.
+    ///
+    /// A session we host with nobody in it is not a game either. Every join
+    /// path ends in an accepting InviteReply, which puts the joiner in
+    /// `session_peers` before its first datagram, so an empty hosted session
+    /// pins nothing. Counting it kept a host that its partner had left on the
+    /// old /24 while the shard moved on, and a joiner deriving the host's
+    /// address from the current shard named one the host did not hold.
     fn game_in_progress(&self) -> bool {
-        if self.local_session.is_some() {
-            return true;
-        }
         let now = Instant::now();
         if self
             .session_peers
@@ -2024,6 +2410,8 @@ impl Engine {
         if !self.shard_member_peers.insert(peer) {
             return;
         }
+        // Heard for the first time: they have not heard us either.
+        self.greet();
         if !self.game_in_progress() {
             self.readdress_all();
             return;
@@ -2051,7 +2439,7 @@ impl Engine {
             return;
         }
         self.shard_member_heard.remove(&peer);
-        self.shard_reachable_attempted.remove(&peer);
+        self.shard_member_state.remove(&peer);
         self.shard_hosts.remove(&peer);
         tracing::info!(%peer, why, remaining = self.shard_member_peers.len(), "shard member removed");
         if !self.connected.contains(&peer) {
@@ -2097,40 +2485,112 @@ impl Engine {
 
     /// Leave the current shard, unsubscribing and withdrawing our record.
     fn shard_leave(&mut self) {
+        if self.current_shard.is_none() {
+            return;
+        }
+        // Our address is read from the shard we are leaving: hold it first.
+        let pinned = self.game_in_progress();
+        if pinned {
+            self.pin_local_vip();
+        }
         let Some(current) = self.current_shard.take() else {
             return;
         };
         let topic = gossipsub::IdentTopic::new(crate::protocol::shard_topic(&current.shard_id));
         let _ = self.swarm.behaviour_mut().gossipsub.unsubscribe(&topic);
+        let knocks = gossipsub::IdentTopic::new(crate::protocol::knock_topic(&current.shard_id));
+        let _ = self.swarm.behaviour_mut().gossipsub.unsubscribe(&knocks);
         let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
         self.swarm.behaviour_mut().kad.stop_providing(&key);
         self.shard_member_peers.clear();
         self.shard_member_heard.clear();
-        self.shard_reachable_attempted.clear();
-        self.readdress_deferred = false;
+        self.shard_member_state.clear();
         tracing::info!(shard = %hex16(&current.shard_id), "left shard");
         self.emit(Event::ShardLeft { shard_id: current.shard_id });
-        self.readdress_all();
+        if pinned {
+            // Peers keep the addresses the game holds them by; re-derived once it ends.
+            self.shard_hosts.clear();
+            self.readdress_deferred = true;
+        } else {
+            self.readdress_deferred = false;
+            self.readdress_all();
+        }
     }
 
-    fn shard_create(&mut self) {
-        let mut shard_id = [0u8; 16];
-        rand::Rng::fill(&mut rand::thread_rng(), &mut shard_id);
-        let created_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let desc = ShardDesc {
-            schema: 1,
-            shard_id,
-            title_id: self.title_id,
-            created_at,
-            cap: self.shard_cap,
-            members_hint: 1,
-            anchor: self.swarm.local_peer_id().to_bytes(),
+    /// Hold our own address through a shard move made mid-game.
+    fn pin_local_vip(&mut self) {
+        if self.pinned_local_vip.is_none() {
+            self.pinned_local_vip = Some(self.local_vip());
+        }
+    }
+
+    /// The host octets already taken on `shard_id`'s /24 by addresses the game
+    /// holds (ours included), so a newcomer placed mid-game cannot be handed one.
+    fn pinned_hosts_on(&self, shard_id: &[u8; 16]) -> std::collections::BTreeMap<PeerId, u8> {
+        let on_subnet = |vip: u32| {
+            (vip & 0xFFFF_FF00) == (subnet::address(VIP_NETWORK_BASE, shard_id, 1) & 0xFFFF_FF00)
         };
-        tracing::info!(shard = %hex16(&shard_id), "created shard");
-        self.shard_enter(desc);
+        let mut hosts = std::collections::BTreeMap::new();
+        for (peer, vip) in &self.vip_by_peer {
+            if on_subnet(*vip) {
+                hosts.insert(*peer, (*vip & 0xFF) as u8);
+            }
+        }
+        if let Some(vip) = self.pinned_local_vip.filter(|vip| on_subnet(*vip)) {
+            hosts.insert(*self.swarm.local_peer_id(), (vip & 0xFF) as u8);
+        }
+        hosts
+    }
+
+    /// A shard's descriptor: as heard, or as the title's main shards define it.
+    fn shard_known(&self, shard_id: &[u8; 16]) -> Option<ShardDesc> {
+        self.shard_candidates.get(shard_id).cloned().or_else(|| {
+            shard::main_index(self.title_id, shard_id)
+                .map(|index| shard::main_shard(self.title_id, index, self.shard_places()))
+        })
+    }
+
+    fn shard_places(&self) -> u16 {
+        self.shard_cap.min(SHARD_PLACES)
+    }
+
+    fn shard_move(&mut self, to: ShardDesc) {
+        self.shard_leave();
+        self.shard_enter(to);
+        self.last_shard_move = Some(Instant::now());
+    }
+
+    /// A dial that named `expected` reached `relay` at `address`. A NAT'd
+    /// host's invite carries its relay's endpoint (`note_external_addr`), as
+    /// did every older build's, so the peer found there is taken as a relay and
+    /// the host is dialled through it. Only the host's own reservation makes
+    /// the circuit open; any other peer refuses it and the dial fails as usual.
+    fn dial_through_relay(&mut self, expected: PeerId, relay: PeerId, address: &Multiaddr) -> bool {
+        if relay == expected || relay == *self.swarm.local_peer_id() || is_circuit(address) {
+            return false;
+        }
+        let mut circuit = Multiaddr::empty();
+        for proto in address.iter() {
+            if matches!(proto, Protocol::P2p(_)) {
+                break;
+            }
+            circuit.push(proto);
+        }
+        let circuit = circuit
+            .with(Protocol::P2p(relay))
+            .with(Protocol::P2pCircuit)
+            .with(Protocol::P2p(expected));
+        self.wanted_peers.insert(expected);
+        match self.swarm.dial(circuit.clone()) {
+            Ok(()) => {
+                tracing::info!(%expected, %relay, %circuit, "address answered as another peer; dialling through it as a relay");
+                true
+            }
+            Err(err) => {
+                tracing::info!(%expected, %relay, %err, "address answered as another peer; relay dial refused");
+                false
+            }
+        }
     }
 
     /// Ask one peer directly what shard it is in.
@@ -2154,13 +2614,48 @@ impl Engine {
     /// mDNS-connected, would otherwise have to round-trip their shard records
     /// through the public DHT and hope they propagate. Asking a peer we are
     /// holding a connection to is immediate and always works.
+    ///
+    /// ONE SWEEP AT A TIME, AND EVERY SWEEP ENDS (`shard::sweep_step`). Only a
+    /// sweep's last step marks the DHT swept, and only a swept node founds a
+    /// shard. Every rescan used to start a new provider query and drop the one
+    /// in flight, whose last step then matched no pending search and was thrown
+    /// away; a walk on the public DHT that outlived the 20 s rescan was never
+    /// counted, and the dropped walks ran on to kad's 60 s timeout beside the
+    /// new ones. Two nodes with no shard for their title yet sat at
+    /// `shard: none yet swept=false` for ten minutes that way (2026-11-28).
     fn shard_discover(&mut self) {
         if !self.shard_enabled {
             return;
         }
-        let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
-        let id = self.swarm.behaviour_mut().kad.get_providers(key);
-        self.pending_shard_search = Some((id, Vec::new()));
+        let age = self
+            .pending_shard_search
+            .as_ref()
+            .map(|_| self.shard_sweep_started.map_or(SHARD_SWEEP_BUDGET, |at| at.elapsed()));
+        match shard::sweep_step(age, SHARD_SWEEP_BUDGET) {
+            Sweep::Start => {
+                let key = kad::RecordKey::new(&crate::protocol::shard_key(self.title_id));
+                let id = self.swarm.behaviour_mut().kad.get_providers(key);
+                self.pending_shard_search = Some((id, Vec::new()));
+                self.shard_sweep_started = Some(Instant::now());
+            }
+            Sweep::Keep => {}
+            Sweep::Finish => {
+                let id = self.pending_shard_search.as_ref().map(|(id, _)| *id);
+                let running = id
+                    .and_then(|id| self.swarm.behaviour_mut().kad.query_mut(&id))
+                    .map(|mut query| query.finish())
+                    .is_some();
+                if running {
+                    // Its last step arrives on the next poll (`GetProviders`, `last`).
+                    tracing::info!("shard sweep ran past its budget; finished where it stands");
+                } else {
+                    // Gone without a last step: nothing more can come of it.
+                    self.pending_shard_search = None;
+                    self.shard_sweep_started = None;
+                    tracing::info!("shard sweep ended without a last step; counted as swept");
+                }
+            }
+        }
 
         let peers: Vec<PeerId> = self.rexnet_peers.iter().copied().collect();
         for peer in peers {
@@ -2185,59 +2680,45 @@ impl Engine {
             })
             .collect();
 
-        // A GAME IN PROGRESS PINS EVERY ADDRESS. Entering a shard re-derives the
-        // virtual IPs of every peer (readdress_all), and the titles on both ends
-        // hold those addresses in live sockets. The migration path below already
-        // refuses to move a player mid-co-op; the FIRST placement did not, and with
-        // the shard newly enabled it fired while two players sat on the co-op
-        // screen: the host moved to 10.77.34.x, the joiner's packets went to an
-        // address nobody held, and the session dropped. Placement waits until no
-        // game path is up; the rescan picks it up then.
-        if self.game_in_progress() {
-            tracing::debug!("shard placement deferred: a game path is up");
-            return;
-        }
+        // A GAME IN PROGRESS PINS EVERY ADDRESS, NOT THE SHARD. The titles on both
+        // ends hold addresses in live sockets: a first placement that re-derived
+        // them while two players sat on the co-op screen moved the host to
+        // 10.77.34.x and dropped the session. Placement and migration used to wait
+        // for the game to end instead, and a host that had made its own shard and
+        // opened a game stayed apart from everyone for as long as it hosted
+        // (2026-11-27). `shard_enter` / `shard_leave` now keep every address while
+        // a game is up, so the shard may change under a game and the addresses
+        // settle when it ends (`readdress_deferred`).
         // A named shard that is still being looked for holds placement off:
         // creating or joining another shard now would just be left again.
         if let Some(preferred) = self.shard_preferred {
-            if !self.shard_candidates.contains_key(&preferred) {
+            if self.current_shard.is_some() && self.shard_known(&preferred).is_none() {
                 tracing::debug!(shard = %hex16(&preferred), "shard settle waiting on the named shard");
                 return;
             }
         }
         match self.current_shard.clone() {
             None => {
-                match shard::choose(self.title_id, &candidates) {
-                    Placement::Join(id) => {
-                        if let Some(desc) = self.shard_candidates.get(&id).cloned() {
-                            self.shard_enter(desc);
-                        }
-                    }
-                    Placement::Create => {
-                        // Only found a shard once we have actually looked and
-                        // every descriptor query has come back. Creating on
-                        // incomplete knowledge is how a population fragments.
-                        if !self.pending_shard_queries.is_empty() {
-                            return;
-                        }
-                        match self.shard_swept_at {
-                            None => {} // never looked
-                            Some(at) if at.elapsed() >= SHARD_CREATE_GRACE => {
-                                self.shard_create();
-                            }
-                            Some(_) => {
-                                // A peer still connecting has not had the
-                                // chance to answer yet (SHARD_CREATE_GRACE).
-                                tracing::debug!("shard creation deferred; still looking");
-                            }
-                        }
-                    }
-                }
+                let to = shard::place(self.title_id, self.shard_places(), &candidates);
+                self.shard_enter(to);
             }
             Some(current) => {
-                // An Active session pins us in place: never relocate a player
-                // mid-co-op to tidy up topology (§17.3.3).
+                // A session no longer pins the shard (see above): its partners
+                // pin the addresses (game_in_progress), which a move made
+                // mid-game keeps.
                 let session_active = self.local_session.is_some();
+                let newcomer = self.shard_entered_at.is_some_and(|at| at.elapsed() < SHARD_NEWCOMER);
+                let members = self.shard_member_count();
+                if let Some(next) =
+                    shard::overflow(self.title_id, self.shard_places(), &current, members).filter(|_| newcomer)
+                {
+                    tracing::info!(members, to = %hex16(&next.shard_id), "shard is full; moving to the next");
+                    // Remembered as full, so the walk back waits to hear otherwise.
+                    self.shard_candidates
+                        .insert(current.shard_id, ShardDesc { members_hint: members, ..current });
+                    self.shard_move(next);
+                    return;
+                }
                 if !self.shard_cooldown_elapsed() {
                     tracing::debug!("shard settle skipped (migration cooldown)");
                     return;
@@ -2248,8 +2729,8 @@ impl Engine {
                     session_active,
                     "shard settle"
                 );
-                if let Migration::MoveTo(id) =
-                    shard::should_migrate(self.title_id, &current, &candidates, session_active)
+                if let Migration::MoveTo(to) =
+                    shard::should_migrate(self.title_id, self.shard_places(), &current, &candidates)
                 {
                     // Roll per decision, not per node: a node that sits out
                     // this round re-decides next rescan, so the herd spreads
@@ -2263,15 +2744,11 @@ impl Engine {
                         tracing::debug!("shard migration deferred (jitter)");
                         return;
                     }
-                    if let Some(desc) = self.shard_candidates.get(&id).cloned() {
-                        tracing::info!(
-                            from = %hex16(&current.shard_id), to = %hex16(&id),
-                            "migrating shard"
-                        );
-                        self.shard_leave();
-                        self.shard_enter(desc);
-                        self.last_shard_move = Some(Instant::now());
-                    }
+                    tracing::info!(
+                        from = %hex16(&current.shard_id), to = %hex16(&to.shard_id),
+                        "migrating shard"
+                    );
+                    self.shard_move(to);
                 }
             }
         }
@@ -2289,20 +2766,47 @@ impl Engine {
         if peer == *self.swarm.local_peer_id() || self.connected.contains(&peer) {
             return;
         }
-        // Once per peer per session: heartbeats arrive every 30 s and we do
-        // not want to re-dial an unreachable member forever.
-        if !self.shard_reachable_attempted.insert(peer) {
+        if self.links() >= SHARD_WARM_CONNECT_LIMIT && !self.friend_store.is_friend(&peer) {
             return;
         }
-        if self.shard_member_peers.len() <= SHARD_WARM_CONNECT_LIMIT {
-            tracing::debug!(%peer, "shard member: dialling to keep warm");
-            if self.swarm.dial(peer).is_ok() {
-                return;
-            }
-            // No address known -- fall through to the DHT.
+        let first = !self.member_retry_at.contains_key(&peer);
+        let now = Instant::now();
+        if !retry_due(&mut self.member_retry_at, peer, now, MEMBER_RETRY_FIRST, MEMBER_RETRY_MAX) {
+            return;
         }
-        tracing::debug!(%peer, "shard member: resolving address via DHT");
-        self.swarm.behaviour_mut().kad.get_closest_peers(peer);
+        // The addresses in hand first; a member they did not reach is looked up.
+        let dialled = self.dial_peer(peer);
+        if dialled {
+            self.member_dials.insert(peer);
+        }
+        if !dialled || !first {
+            tracing::debug!(%peer, "shard member: resolving address via DHT");
+            self.lookup_peer(peer);
+        }
+    }
+
+    /// Players we are connected to, and members we are dialling. We dial no more
+    /// members once it reaches SHARD_WARM_CONNECT_LIMIT; they may still dial us.
+    fn links(&self) -> usize {
+        self.rexnet_peers.len() + self.member_dials.len()
+    }
+
+    /// Is this one of the members whose game path is punched ahead of time? All of
+    /// a small shard. In a large one the SHARD_WARM_CONNECT_LIMIT members that sort first by a
+    /// hash of the pair, so two members pick each other.
+    fn warm_member(&self, peer: &PeerId) -> bool {
+        if self.shard_member_peers.len() <= SHARD_WARM_CONNECT_LIMIT || self.friend_store.is_friend(peer) {
+            return true;
+        }
+        let local = *self.swarm.local_peer_id();
+        let rank = |other: &PeerId| {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (local.min(*other), local.max(*other)).hash(&mut hash);
+            hash.finish()
+        };
+        let mine = rank(peer);
+        self.shard_member_peers.iter().filter(|p| rank(p) < mine).count() < SHARD_WARM_CONNECT_LIMIT
     }
 
     /// Punch the game plane to a shard member ahead of time.
@@ -2318,7 +2822,7 @@ impl Engine {
     /// Only for shards within the warm limit: punching 254 members would be
     /// both pointless and hostile to NAT tables.
     fn shard_warm_game_plane(&mut self, peer: PeerId) {
-        if self.shard_member_peers.len() > SHARD_WARM_CONNECT_LIMIT {
+        if !self.warm_member(&peer) {
             return;
         }
         if self.game_plane_ready(&peer)
@@ -2334,10 +2838,21 @@ impl Engine {
         self.begin_punch(peer);
     }
 
+    /// Beat soon rather than at the next heartbeat: somebody new can hear us.
+    fn greet(&mut self) {
+        if self.beat_due.is_some() {
+            return;
+        }
+        let soon = Instant::now() + BEAT_GREETING;
+        let gap = beat_gap(self.shard_member_peers.len());
+        self.beat_due = Some(self.beat_sent.map_or(soon, |sent| soon.max(sent + gap)));
+    }
+
     /// Broadcast our ambient state to the shard (§17.3.4). Cheap and
     /// low-rate: this is the only traffic a Connected-tier peer generates for
     /// players it never interacts with.
     fn shard_beat(&mut self) {
+        self.beat_due = None;
         let Some(current) = self.current_shard.clone() else {
             return;
         };
@@ -2353,7 +2868,12 @@ impl Engine {
             return;
         };
         let topic = gossipsub::IdentTopic::new(crate::protocol::shard_topic(&current.shard_id));
-        if let Err(err) = self.swarm.behaviour_mut().gossipsub.publish(topic, bytes) {
+        let sent = self.swarm.behaviour_mut().gossipsub.publish(topic, bytes);
+        if sent.is_ok() {
+            // One nobody was there to hear does not delay the greeting.
+            self.beat_sent = Some(Instant::now());
+        }
+        if let Err(err) = sent {
             // InsufficientPeers is the normal case for a shard of one; it is
             // not worth a warning every heartbeat.
             match err {
@@ -2494,6 +3014,7 @@ impl Engine {
     /// game is over -- so this never re-addresses anyone mid-co-op.
     fn readdress_all(&mut self) {
         self.readdress_deferred = false;
+        self.pinned_local_vip = None;
         self.rebuild_shard_hosts();
         // A peer in neither membership table cannot be derived -- `assign`
         // would not place it, and every such peer would collapse onto the same
@@ -2662,6 +3183,51 @@ impl Engine {
             queue.retain(|(at, _)| at.elapsed() <= PUNCH_QUEUE_MAX_AGE);
             !queue.is_empty()
         });
+        self.roam_tried.retain(|_, at| at.elapsed() < ROAM_RETRY);
+    }
+
+    /// A data frame from an address no peer is mapped at, tried against the
+    /// keys of every peer whose plane is up. The one it opens under has moved
+    /// to (or is also reachable at) `addr`, and the endpoint follows it there.
+    ///
+    /// THE TWO SIDES CAN LOCK DIFFERENT PATHS. Each keeps the first probe that
+    /// reaches it (§8.4), and on a LAN behind a hairpinning router those race:
+    /// one run had the host lock the joiner at the router's public address
+    /// while the joiner locked the host's LAN address. The joiner then sent
+    /// from its LAN address, which the host had mapped to nobody, so every
+    /// frame -- the join request first -- was held here as an orphan until it
+    /// aged out, and the title gave up ("failed to connect"). The AEAD tag is
+    /// the proof of sender, so following it is safe; the opener only advances
+    /// its replay window on an authentic frame, so a failed trial costs
+    /// nothing but the decryption.
+    fn roam_game_endpoint(&mut self, addr: SocketAddr, frame: &[u8]) -> bool {
+        if self.roam_tried.get(&addr).is_some_and(|at| at.elapsed() < ROAM_RETRY) {
+            return false;
+        }
+
+        let candidates: Vec<PeerId> =
+            self.vip_by_peer.keys().copied().filter(|p| self.plane.ready(p)).collect();
+        for peer in candidates {
+            let Some((src_port, dst_port, data)) = self.open_datagram(peer, frame) else {
+                continue;
+            };
+            let from = self.plane.unmap_endpoint(&peer);
+            self.plane.map_endpoint(peer, addr);
+            self.roam_tried.remove(&addr);
+            tracing::info!(
+                %peer, from = ?from, to = %addr,
+                "game endpoint roamed: authenticated traffic from another path"
+            );
+            // Anything held from this source is older than the frame just
+            // opened; it goes first.
+            self.deliver_orphan_frames(peer, addr);
+            let virtual_ip = self.vip_for(peer);
+            self.emit(Event::Datagram { virtual_ip, src_port, dst_port, data });
+            return true;
+        }
+
+        self.roam_tried.insert(addr, Instant::now());
+        false
     }
 
     /// A punched endpoint is only usable once it is also keyed; before that
@@ -2866,6 +3432,7 @@ impl Engine {
             self.tunnel_fallback(peer);
         }
         self.prune_shard_members();
+        self.publish_due();
         if self.readdress_deferred && !self.game_in_progress() {
             tracing::info!("game over; applying the deferred shard readdress");
             self.readdress_all();
@@ -2881,7 +3448,6 @@ impl Engine {
         let Some(current) = &self.current_shard else {
             tracing::info!(
                 candidates = self.shard_candidates.len(),
-                swept = self.shard_swept_at.is_some(),
                 "shard: none yet"
             );
             return;
@@ -2995,6 +3561,10 @@ impl Engine {
         if vip == u32::MAX {
             return true;
         }
+        // Moved mid-game: the guest still addresses the /24 its own address is on.
+        if self.pinned_local_vip.is_some_and(|own| own != vip && (own | 0xFF) == vip) {
+            return true;
+        }
         match &self.current_shard {
             Some(current) => {
                 vip == subnet::broadcast_address(VIP_NETWORK_BASE, &current.shard_id)
@@ -3053,12 +3623,40 @@ impl Engine {
         tracing::debug!(dst_port, sent, tunneled, punching, unreachable, "shard broadcast");
     }
 
+    /// The address no longer reaches us: an invite must not carry it.
+    fn forget_external_addr(&mut self, address: &Multiaddr) {
+        let endpoint = if is_circuit(address) {
+            first_leg_endpoint(address).map(|endpoint| format!("relay {endpoint}"))
+        } else {
+            dialable_endpoint(address)
+        };
+        if let Some(endpoint) = endpoint.filter(|e| self.announced_external.remove(e)) {
+            self.emit(Event::ExternalAddress { addr: format!("gone {endpoint}") });
+        }
+    }
+
     /// Tell the shim our current address, so the XNADDR it reports to the
     /// game matches the subnet we are actually on.
     /// Record a confirmed public endpoint (from UPnP or AutoNAT) and, the first
     /// time we see it, surface a bare `host:port` for the player to hand to a
     /// peer for a manual direct connect (§9 direct path).
     fn note_external_addr(&mut self, address: Multiaddr) {
+        // A confirmed relay circuit is how a NAT'd node is reached, but its IP
+        // and port are the relay's. Counted as ours it went into the invite as
+        // the host's endpoint (a Discord joiner dialled the relay and got
+        // "Unexpected peer ID"), into our game-plane probe candidates, and
+        // advertised us as a relay. It is surfaced only as a relay hint: a
+        // joiner that reaches that endpoint finds the relay and circuits
+        // through it to us (`dial_through_relay`).
+        if is_circuit(&address) {
+            if let Some(endpoint) = first_leg_endpoint(&address) {
+                let hint = format!("relay {endpoint}");
+                if self.announced_external.insert(hint.clone()) {
+                    self.emit(Event::ExternalAddress { addr: hint });
+                }
+            }
+            return;
+        }
         for proto in address.iter() {
             match proto {
                 Protocol::Ip4(ip) => self.external_ips.push(ip.into()),
@@ -3080,14 +3678,17 @@ impl Engine {
         // to find a relay to punch through, including ones they have never met.
         if !self.relay_provider_registered && multiaddr_is_global(&address) {
             let key = kad::RecordKey::new(&crate::protocol::RELAYS_KEY);
-            match self.swarm.behaviour_mut().kad.start_providing(key) {
-                Ok(_) => {
-                    self.relay_provider_registered = true;
-                    tracing::info!("registered as a mesh relay provider (reachable)");
-                }
-                Err(err) => tracing::debug!(%err, "relay provider registration failed"),
-            }
+            self.publisher.add(key, Instant::now());
+            self.relay_provider_registered = true;
+            tracing::info!("registered as a mesh relay provider (reachable)");
         }
+    }
+
+    /// Reservations still to be made, on players or on public relays.
+    fn relay_places(&self, players: bool) -> usize {
+        let held = self.auto_relays.iter().filter(|p| self.rexnet_peers.contains(p) == players).count();
+        let most = if players { MAX_PLAYER_RELAYS } else { MAX_AUTO_RELAYS };
+        most.saturating_sub(held)
     }
 
     /// Query the DHT for `rexnet/v1/relays` providers (§9) when we still need
@@ -3096,7 +3697,7 @@ impl Engine {
     /// active half of relay discovery -- it finds relays we have never connected
     /// to, which identify-on-existing-connections alone cannot.
     fn discover_relays(&mut self) {
-        if self.auto_relays.len() >= MAX_AUTO_RELAYS || self.pending_relay_search.is_some() {
+        if self.relay_places(true) == 0 || self.pending_relay_search.is_some() {
             return;
         }
         let key = kad::RecordKey::new(&crate::protocol::RELAYS_KEY);
@@ -3115,7 +3716,8 @@ impl Engine {
         protocols: &[StreamProtocol],
         listen_addrs: &[Multiaddr],
     ) {
-        if self.auto_relays.len() >= MAX_AUTO_RELAYS || self.auto_relays.contains(&peer_id) {
+        let player = self.rexnet_peers.contains(&peer_id);
+        if self.relay_places(player) == 0 || self.auto_relays.contains(&peer_id) {
             return;
         }
         // Never a bootstrap node (they are DHT entry points, not our relays),
@@ -3297,8 +3899,13 @@ impl Engine {
 
     /// Close an inbound connection from a peer that is nothing to us: not
     /// wanted, not a relay of ours, not a friend, not a bootstrap node.
+    ///
+    /// Inbound only. A connection we dialled to a public peer is a step of a DHT
+    /// walk: closed at identify, it dies before the query on it is answered, and
+    /// every lookup and publish comes back empty.
     fn close_public_inbound(&mut self, peer: PeerId, connection: libp2p::swarm::ConnectionId) {
-        if self.wanted_peers.contains(&peer)
+        if !self.inbound.contains(&connection)
+            || self.wanted_peers.contains(&peer)
             || self.auto_relays.contains(&peer)
             || self.relay_addrs.iter().any(|(relay, _)| *relay == peer)
             || self.relays.contains(&peer)
@@ -3328,6 +3935,9 @@ impl Engine {
     /// from the pinned table so it moves only when the table is rebuilt; else
     /// the reserved-range identity the shim uses before any shard exists.
     fn local_vip(&self) -> u32 {
+        if let Some(vip) = self.pinned_local_vip {
+            return vip;
+        }
         if let Some(current) = &self.current_shard {
             if let Some(host) = self.shard_hosts.get(self.swarm.local_peer_id()) {
                 return subnet::address(VIP_NETWORK_BASE, &current.shard_id, *host);
@@ -3435,6 +4045,9 @@ impl Engine {
                 // the punch answer. Either way hold rather than drop: this
                 // window is exactly when a join's opening handshake arrives.
                 let mapped = self.plane.peer_at(&addr);
+                if mapped.is_none() && self.roam_game_endpoint(addr, &frame) {
+                    return;
+                }
                 let Some(peer) = mapped.filter(|p| self.plane.has_keys(p)) else {
                     // The two sides complete their punches independently, and
                     // the peer flushes whatever it queued the instant *its*
@@ -3515,6 +4128,8 @@ impl Engine {
                 Ok(addr) => {
                     if let Some(Protocol::P2p(peer)) = addr.iter().last() {
                         self.wanted_peers.insert(peer);
+                        // Kept, so one lost connection is not the end of it.
+                        self.book.told(peer, addr.clone());
                     }
                     if let Err(err) = self.swarm.dial(addr) {
                         self.emit(Event::Error { message: format!("dial {multiaddr}: {err}") });
@@ -3667,6 +4282,11 @@ impl Engine {
                 self.wanted_peers.insert(peer);
                 self.invite_send(peer, msg);
             }
+            Command::AskToJoin { peer } => {
+                // The player asked for this peer: a dial failure is theirs to hear.
+                self.wanted_peers.insert(peer);
+                self.invite_send(peer, InviteMsg::Ask { schema: 1, title_id: self.title_id });
+            }
             Command::InviteReply { peer, accept } => {
                 if accept {
                     // Accepting puts us in their session: addresses are
@@ -3690,10 +4310,7 @@ impl Engine {
                 self.local_session =
                     Some(LocalSession { id, slots_total, slots_open, is_public, join_token: 0 });
                 if is_public {
-                    let key = kad::RecordKey::new(&crate::protocol::session_key(self.title_id));
-                    if let Err(err) = self.swarm.behaviour_mut().kad.start_providing(key) {
-                        tracing::warn!(%err, "session provider record publish failed");
-                    }
+                    self.publisher.add(session_record(self.title_id), Instant::now());
                 }
             }
             Command::SessionDelete => {
@@ -3701,8 +4318,8 @@ impl Engine {
                 if let Some(session) = self.local_session.take() {
                     tracing::info!(session_id = %hex16(&session.id), "session deleted");
                     if session.is_public {
-                        let key =
-                            kad::RecordKey::new(&crate::protocol::session_key(self.title_id));
+                        let key = session_record(self.title_id);
+                        self.publisher.remove(&key);
                         self.swarm.behaviour_mut().kad.stop_providing(&key);
                     }
                 }
@@ -3730,9 +4347,9 @@ impl Engine {
                 if !self.shard_enabled {
                     self.shard_enabled = true;
                     tracing::info!(cap = self.shard_cap, "ambient shard enabled");
-                    // Look before creating: joining an existing shard is the
-                    // whole point, so never create one on the enable path.
+                    self.shard_settle();
                     self.shard_discover();
+                    self.dial_known_peers();
                 }
             }
             Command::ShardJoin { shard_id } => {
@@ -3753,11 +4370,9 @@ impl Engine {
                     tracing::info!(shard = %hex16(&shard_id), "named shard remembered; a game path is up, joining after it");
                     return true;
                 }
-                if let Some(desc) = self.shard_candidates.get(&shard_id).cloned() {
+                if let Some(desc) = self.shard_known(&shard_id) {
                     tracing::info!(shard = %hex16(&shard_id), "joining the named shard");
-                    self.shard_leave();
-                    self.shard_enter(desc);
-                    self.last_shard_move = Some(Instant::now());
+                    self.shard_move(desc);
                 } else {
                     tracing::info!(shard = %hex16(&shard_id), "named shard not seen yet; waiting for its descriptor");
                     self.shard_discover();
@@ -3768,8 +4383,12 @@ impl Engine {
                     self.shard_enabled = false;
                     self.shard_leave();
                     self.shard_candidates.clear();
-                    self.pending_shard_search = None;
-                    self.shard_swept_at = None;
+                    if let Some((id, _)) = self.pending_shard_search.take() {
+                        if let Some(mut query) = self.swarm.behaviour_mut().kad.query_mut(&id) {
+                            query.finish();
+                        }
+                    }
+                    self.shard_sweep_started = None;
                     tracing::info!("ambient shard disabled");
                 }
             }
@@ -3844,6 +4463,12 @@ impl Engine {
                 // Dropping the writer ends the pump, which reports Closed.
                 self.stream_writers.remove(&stream_id);
             }
+            Command::WatchTitle { title_id } => {
+                if title_id != self.title_id {
+                    self.elsewhere.watch(title_id);
+                    self.look_elsewhere();
+                }
+            }
             Command::ShardStatus { reply } => {
                 let _ = reply.send(self.current_shard.as_ref().map(|d| d.shard_id));
             }
@@ -3878,7 +4503,10 @@ impl Engine {
             Command::LocalAddrs { reply } => {
                 let _ = reply.send(self.listen_addrs.clone());
             }
-            Command::Shutdown => return false,
+            Command::Shutdown => {
+                self.book.save();
+                return false;
+            }
         }
         true
     }
@@ -3899,8 +4527,19 @@ impl Engine {
             SwarmEvent::ExternalAddrConfirmed { address } => {
                 tracing::info!(%address, "external address confirmed");
                 self.note_external_addr(address);
+                self.addresses_changed();
             }
-            SwarmEvent::ConnectionEstablished { peer_id, endpoint, num_established, .. } => {
+            SwarmEvent::ExternalAddrExpired { address } => {
+                tracing::info!(%address, "external address expired");
+                self.forget_external_addr(&address);
+                self.addresses_changed();
+            }
+            SwarmEvent::ConnectionEstablished {
+                peer_id, connection_id, endpoint, num_established, ..
+            } => {
+                if endpoint.is_listener() {
+                    self.inbound.insert(connection_id);
+                }
                 // Debug, not info: the public DHT crawl connects to hundreds of
                 // peers that have nothing to do with us, and at 50% of the log
                 // it buries everything that matters. A peer becomes interesting
@@ -3911,6 +4550,9 @@ impl Engine {
                 if num_established.get() == 1 {
                     let wanted = self.wanted_peers.remove(&peer_id);
                     self.connected.insert(peer_id);
+                    if self.shard_enabled && self.shard_query_unanswered.remove(&peer_id) {
+                        self.shard_query_peer(peer_id);
+                    }
                     // A game peer coming back: rebuild its game path now rather
                     // than at the title's next datagram, which may be a while.
                     // One that was tunnelled goes straight back to the tunnel:
@@ -3941,6 +4583,20 @@ impl Engine {
                     }
                     if self.friend_store.is_friend(&peer_id) {
                         self.push_presence(Some(peer_id));
+                        // Once per connection, our request again. A
+                        // peer that lists us answers it with the silent
+                        // re-confirm (an Accept we ignore: they are not in
+                        // pending_out); one that dropped us sees a friend
+                        // request to accept, which repairs a one-sided list.
+                        // Untracked, so it raises no "delivered".
+                        self.swarm.behaviour_mut().friend.send_request(
+                            &peer_id,
+                            FriendMsg::Request {
+                                schema: 1,
+                                display_name: self.display_name.clone(),
+                                note: String::new(),
+                            },
+                        );
                     }
                     // A shard member just became connected: get its game plane
                     // up now rather than when the player tries to join.
@@ -3969,8 +4625,12 @@ impl Engine {
                     }
                 }
             }
-            SwarmEvent::ConnectionClosed { peer_id, endpoint, num_established, cause, .. } => {
+            SwarmEvent::ConnectionClosed {
+                peer_id, connection_id, endpoint, num_established, cause, ..
+            } => {
+                self.inbound.remove(&connection_id);
                 if num_established == 0 {
+                    self.member_dials.remove(&peer_id);
                     // Only worth a line if we ever cared about this peer.
                     if self.rexnet_peers.contains(&peer_id) || self.announced.contains(&peer_id) {
                         tracing::info!(%peer_id, ?cause, "rexnet peer disconnected");
@@ -4036,8 +4696,7 @@ impl Engine {
                     self.key_agreements.remove(&peer_id);
                     self.peer_game_pubs.remove(&peer_id);
                     self.plane.remove_keys(&peer_id);
-                    // Allow a retry if they come back on the topic.
-                    self.shard_reachable_attempted.remove(&peer_id);
+                    self.introducers.remove(&peer_id);
                     if self.relays.remove(&peer_id) {
                         self.emit(Event::RelayStatus { peer: peer_id, is_relay: false });
                     }
@@ -4050,6 +4709,16 @@ impl Engine {
                 }
             }
             SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
+                if let Some(peer) = &peer_id {
+                    self.member_dials.remove(peer);
+                }
+                if let (Some(expected), DialError::WrongPeerId { obtained, address }) =
+                    (peer_id, &error)
+                {
+                    if self.dial_through_relay(expected, *obtained, address) {
+                        return;
+                    }
+                }
                 let wanted = peer_id.map_or(true, |p| self.wanted_peers.remove(&p));
                 // A failed dial only matters if we asked for that peer. The
                 // kad crawl fails against unreachable public nodes constantly
@@ -4077,6 +4746,18 @@ impl Engine {
                     .any(|p| p.as_ref() == crate::protocol::SHARD)
                 {
                     self.remember_peer_routes(peer_id, info.listen_addrs.iter().cloned());
+                    // The address that worked, then the public ones, then the rest.
+                    let mut addrs = reconnect_routes(self.peer_routes.get(&peer_id), Instant::now());
+                    addrs.sort_by_key(|a| !is_circuit(a) && !multiaddr_is_global(a));
+                    self.book.reached(peer_id, addrs, unix_now());
+                    self.member_retry_at.remove(&peer_id);
+                    self.admit(&peer_id);
+                    if info.protocols.iter().any(|p| p.as_ref() == crate::protocol::PEERS)
+                        && self.introducers.insert(peer_id)
+                    {
+                        self.introduce(peer_id);
+                    }
+                    self.member_dials.remove(&peer_id);
                     if self.rexnet_peers.insert(peer_id) {
                         tracing::info!(%peer_id, "rexnet peer identified");
                         // Late arrivals matter: if we already hold a shard and
@@ -4176,24 +4857,31 @@ impl Engine {
                     if token_ok && self.invited.insert(peer) {
                         tracing::info!(%peer, "session query carried the join token; peer admitted");
                     }
+                    // Only an invited peer (an accepted ask is an
+                    // invite) gets the session id. Anyone else querying a
+                    // public session gets a LISTING, schema 2 with no id: it
+                    // names the game and its slots, so a search can still
+                    // show it and the player can ask, but it is not join
+                    // material. Builds before this read schema 1 only, which
+                    // is how they lose the direct join.
                     let invited = self.invited.contains(&peer);
                     let desc = self
                         .local_session
                         .as_ref()
                         .filter(|s| s.is_public || invited)
                         .map(|s| SessionDescMsg {
-                            schema: 1,
-                            session_id: s.id,
+                            schema: if invited { 1 } else { 2 },
+                            session_id: if invited { s.id } else { [0; 16] },
                             title_id: self.title_id,
                             slots_total: s.slots_total,
                             slots_open: s.slots_open,
-                            requires_invite: !s.is_public,
+                            requires_invite: !s.is_public || !invited,
                         });
                     let _ = self.swarm.behaviour_mut().session.send_response(channel, desc);
                 }
                 request_response::Message::Response { response, .. } => {
                     if let Some(desc) = response {
-                        if desc.schema == 1 && desc.title_id == self.title_id {
+                        if (desc.schema == 1 || desc.schema == 2) && desc.title_id == self.title_id {
                             // Surface the host before SessionFound so the
                             // shim's vip table has it when it builds the
                             // search result / join material.
@@ -4343,6 +5031,9 @@ impl Engine {
                                     .unwrap_or(0);
                                 if expires_unix != 0 && now > expires_unix {
                                     tracing::debug!(%peer, "expired invite dropped");
+                                } else if title_id != self.title_id {
+                                    // Another game's session cannot be joined from this one.
+                                    self.decline_other_title(peer, title_id);
                                 } else {
                                     self.announce_peer(peer);
                                     self.emit(Event::InviteReceived { peer, title_id, session_id });
@@ -4355,6 +5046,14 @@ impl Engine {
                                     self.session_peers.insert(peer, Instant::now());
                                 }
                                 self.emit(Event::InviteReplied { peer, reply: accept as u8 });
+                            }
+                            InviteMsg::Ask { title_id, .. } if title_id != self.title_id => {
+                                self.decline_other_title(peer, title_id);
+                            }
+                            InviteMsg::Ask { title_id, .. } => {
+                                // Any peer of this game may ask; who is answered is the host player's call.
+                                self.announce_peer(peer);
+                                self.emit(Event::JoinAsked { peer, title_id });
                             }
                         }
                     }
@@ -4388,6 +5087,9 @@ impl Engine {
                 }
                 request_response::Message::Response { request_id, response } => {
                     if self.pending_punch_offers.remove(&request_id).is_some() {
+                        // As the side that was offered does: with one offer
+                        // between two members, this is our only word of them.
+                        self.announce_peer(peer);
                         self.establish_game_keys(peer, response.eph_pub);
                         self.spawn_probes(response.nonce, response.candidates);
                     }
@@ -4433,7 +5135,7 @@ impl Engine {
                 request_response::Message::Response { request_id, response, .. } => {
                     self.pending_shard_queries.remove(&request_id);
                     if let Some(desc) = response {
-                        if desc.title_id == self.title_id && desc.schema == 1 {
+                        if desc.title_id == self.title_id && desc.schema == 1 && shard::genuine(&desc) {
                             tracing::debug!(
                                 %peer, shard = %hex16(&desc.shard_id),
                                 members = desc.members_hint, "shard descriptor received"
@@ -4452,9 +5154,7 @@ impl Engine {
                                 && !self.game_in_progress()
                             {
                                 tracing::info!(shard = %hex16(&arrived), "named shard found; joining it");
-                                self.shard_leave();
-                                self.shard_enter(desc);
-                                self.last_shard_move = Some(Instant::now());
+                                self.shard_move(desc);
                                 return;
                             }
                         }
@@ -4468,17 +5168,68 @@ impl Engine {
                 }
             },
             SwarmEvent::Behaviour(BehaviourEvent::Shard(
-                request_response::Event::OutboundFailure { request_id, .. },
+                request_response::Event::OutboundFailure { request_id, error, .. },
             )) => {
                 // An unreachable advertiser must not stall placement -- its
-                // record may be stale long after it left.
+                // record may be stale long after it left. It is asked again the
+                // moment any path connects it (ConnectionEstablished), so a
+                // member reached later through gossip, a relay or a punch still
+                // tells us its shard.
                 if let Some(peer) = self.pending_shard_queries.remove(&request_id) {
-                    tracing::warn!(%peer, "shard query failed");
+                    tracing::debug!(%peer, %error, "shard query failed");
+                    self.shard_query_unanswered.insert(peer);
                 }
                 if self.pending_shard_queries.is_empty() {
                     self.shard_settle();
                 }
             }
+            SwarmEvent::Behaviour(BehaviourEvent::Peers(request_response::Event::OutboundFailure {
+                request_id,
+                ..
+            })) => {
+                self.elsewhere_asks.remove(&request_id);
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Peers(request_response::Event::Message {
+                peer,
+                message,
+                ..
+            })) => match message {
+                request_response::Message::Request { request, channel, .. } if request.who_plays => {
+                    let playing = if request.title_id == self.title_id {
+                        self.playing_here()
+                    } else {
+                        self.elsewhere.players(request.title_id, Instant::now())
+                    };
+                    let reply = PeersReply { schema: 1, records: Vec::new(), playing };
+                    let _ = self.swarm.behaviour_mut().peers.send_response(channel, reply);
+                }
+                request_response::Message::Request { request, channel, .. } => {
+                    let records = if request.title_id == self.title_id {
+                        self.introductions_for(peer)
+                    } else {
+                        Vec::new()
+                    };
+                    let reply = PeersReply { schema: 1, records, playing: Vec::new() };
+                    let _ = self.swarm.behaviour_mut().peers.send_response(channel, reply);
+                    if request.title_id == self.title_id {
+                        self.learn_records(request.record.into_iter().collect());
+                    }
+                }
+                request_response::Message::Response { request_id, response } => {
+                    let Some(title_id) = self.elsewhere_asks.remove(&request_id) else {
+                        self.learn_records(response.records);
+                        return;
+                    };
+                    // An older build answers with its own members' records: not members of ours.
+                    let now = Instant::now();
+                    let local = *self.swarm.local_peer_id();
+                    for (peer, state, age) in self.elsewhere.learn(title_id, &response.playing, now) {
+                        if peer != local {
+                            self.emit(Event::PlayingElsewhere { peer, title_id, state, age });
+                        }
+                    }
+                }
+            },
             SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Message {
                 message,
                 ..
@@ -4487,12 +5238,21 @@ impl Engine {
                 // ShardBeat carries no identity of its own, precisely so a
                 // peer cannot claim to be someone else.
                 let Some(source) = message.source else { return };
+                let knock = self.current_shard.as_ref().is_some_and(|current| {
+                    gossipsub::IdentTopic::new(crate::protocol::knock_topic(&current.shard_id)).hash()
+                        == message.topic
+                });
+                if knock {
+                    self.knocked(source, &message.data);
+                    return;
+                }
                 match postcard::from_bytes::<ShardBeat>(&message.data) {
                     Ok(beat) if beat.schema == 1 => {
                         // A peer we already knew off-shard belongs on our
                         // /24 now; shard_member_arrived decides whether that
                         // can be applied yet.
                         self.shard_member_arrived(source);
+                        self.shard_member_state.insert(source, beat.state);
                         self.shard_ensure_reachable(source);
                         self.shard_warm_game_plane(source);
                         self.emit(Event::ShardPresence {
@@ -4504,6 +5264,20 @@ impl Engine {
                     }
                     Ok(_) => tracing::debug!(%source, "shard beat: unknown schema"),
                     Err(err) => tracing::debug!(%source, %err, "shard beat: malformed"),
+                }
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Subscribed {
+                topic,
+                ..
+            })) => {
+                // Somebody on our shard is in reach: say we are here now, not at
+                // the next heartbeat. Both sides do, so each hears the other.
+                let ours = self.current_shard.as_ref().is_some_and(|current| {
+                    gossipsub::IdentTopic::new(crate::protocol::shard_topic(&current.shard_id)).hash()
+                        == topic
+                });
+                if ours {
+                    self.greet();
                 }
             }
             SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Unsubscribed {
@@ -4623,13 +5397,31 @@ impl Engine {
                                 query.finish();
                             }
                             if !self.connected.contains(&peer) {
-                                tracing::info!(%peer, "peer found in DHT; dialling once");
-                                let _ = self.swarm.dial(peer);
+                                match self.swarm.dial(peer) {
+                                    Ok(()) => tracing::info!(%peer, "peer found in DHT; dialling once"),
+                                    Err(err) => tracing::info!(%peer, %err, "peer found in DHT but not dialable"),
+                                }
                             }
                         }
                     }
                     if last {
                         self.peer_lookups.remove(&id);
+                    }
+                    return;
+                }
+                if let Some((title_id, mut asked)) = self.elsewhere_searches.remove(&id) {
+                    let local = *self.swarm.local_peer_id();
+                    if let Ok(kad::GetProvidersOk::FoundProviders { providers, .. }) = res {
+                        for peer in providers {
+                            if peer != local && asked < ELSEWHERE_ASKED {
+                                asked += 1;
+                                self.admit(&peer);
+                                self.ask_who_plays(peer, title_id);
+                            }
+                        }
+                    }
+                    if !last {
+                        self.elsewhere_searches.insert(id, (title_id, asked));
                     }
                     return;
                 }
@@ -4677,6 +5469,7 @@ impl Engine {
                                 continue;
                             }
                             asked.push(peer);
+                            self.admit(&peer);
                             let title_id = self.title_id;
                             let req_id = self
                                 .swarm
@@ -4689,11 +5482,7 @@ impl Engine {
                     if !last {
                         self.pending_shard_search = Some((search_id, asked));
                     } else {
-                        // Sweep finished. If nobody advertised a shard there
-                        // are no descriptor queries outstanding, so this
-                        // settles into creating one immediately -- the first
-                        // node in should not wait a full rescan interval.
-                        self.shard_swept_at = Some(Instant::now());
+                        self.shard_sweep_started = None;
                         self.shard_settle();
                     }
                 } else if is_relay {
@@ -4706,7 +5495,7 @@ impl Engine {
                             if peer == local || self.auto_relays.contains(&peer) {
                                 continue;
                             }
-                            if self.auto_relays.len() >= MAX_AUTO_RELAYS {
+                            if self.relay_places(true) == 0 {
                                 break;
                             }
                             self.wanted_peers.insert(peer);
@@ -4722,13 +5511,7 @@ impl Engine {
             }
             kad::QueryResult::StartProviding(res) => {
                 tracing::info!(ok = res.is_ok(), stored = successes, "provider record published");
-                if self.own_key_query == Some(id) {
-                    self.own_key_query = None;
-                    // kad reports Ok even when no DHT node took the record.
-                    if res.is_ok() && successes > 0 {
-                        self.own_key_at = Some(Instant::now());
-                    }
-                }
+                self.publisher.finished(id, res.is_ok() && successes > 0, Instant::now());
             }
             kad::QueryResult::Bootstrap(res) => {
                 if last {
@@ -4740,8 +5523,18 @@ impl Engine {
     }
 }
 
-fn own_key_due(last_stored: Option<Instant>, now: Instant) -> bool {
-    last_stored.map_or(true, |at| now.saturating_duration_since(at) >= OWN_KEY_REPUBLISH)
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn shard_record(title_id: u32) -> kad::RecordKey {
+    kad::RecordKey::new(&crate::protocol::shard_key(title_id))
+}
+
+fn session_record(title_id: u32) -> kad::RecordKey {
+    kad::RecordKey::new(&crate::protocol::session_key(title_id))
 }
 
 /// Exponential retry per peer: true when `peer` is due, scheduling the next
@@ -4813,4 +5606,37 @@ async fn map_game_port(port: u16) {
 
 fn hex16(bytes: &[u8; 16]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod circuit_address_tests {
+    use super::*;
+
+    const RELAY: &str = "12D3KooW9tHTtS3inCZiYykw4u5G4frbjVFqhkmJX12gSNCVeH3e";
+    const SELF_ID: &str = "12D3KooW9xCm2jWjNVrwh51SWCQBMYdMyeU3NpT85QhLVkF6PcNM";
+
+    fn circuit() -> Multiaddr {
+        format!("/ip4/8.8.4.4/tcp/4001/p2p/{RELAY}/p2p-circuit/p2p/{SELF_ID}")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_circuit_is_never_our_endpoint_or_global() {
+        // 2026-12-08: these two made the invite carry the relay's endpoint and
+        // every NAT'd node advertise itself as a relay.
+        assert_eq!(dialable_endpoint(&circuit()), None);
+        assert!(!multiaddr_is_global(&circuit()));
+    }
+
+    #[test]
+    fn a_circuit_hints_at_its_relay() {
+        assert_eq!(first_leg_endpoint(&circuit()).as_deref(), Some("8.8.4.4:4001"));
+    }
+
+    #[test]
+    fn a_direct_address_is_still_ours() {
+        let direct: Multiaddr = "/ip4/203.0.113.9/udp/4001/quic-v1".parse().unwrap();
+        assert_eq!(dialable_endpoint(&direct).as_deref(), Some("203.0.113.9:4001"));
+    }
 }

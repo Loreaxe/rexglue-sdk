@@ -19,12 +19,16 @@
 //!
 //! The public surface is the C ABI in [`ffi`]; everything else is internal.
 
+pub mod address_book;
 pub mod crypto;
+pub mod elsewhere;
 pub mod engine;
 pub mod ffi;
 pub mod friends;
 pub mod game_plane;
 pub mod identity;
+pub mod knock;
+pub mod publish;
 pub mod shard;
 pub mod stream;
 pub mod subnet;
@@ -55,6 +59,10 @@ pub mod protocol {
 
     /// Ambient title-shard descriptor query (§17.3.1).
     pub const SHARD: &str = "/rexnet/shard/1.0.0";
+
+    /// Introductions: a node's own signed address record, for the records of
+    /// other members of the shard.
+    pub const PEERS: &str = "/rexnet/peers/1.0.0";
 
     /// Guest TCP carried as a libp2p stream (§18).
     ///
@@ -94,6 +102,11 @@ pub mod protocol {
             hex.push_str(&format!("{byte:02x}"));
         }
         format!("rexnet/v1/shard/{hex}")
+    }
+
+    /// Gossipsub topic carrying one shard's knocks (`knock.rs`).
+    pub fn knock_topic(shard_id: &[u8; 16]) -> String {
+        format!("{}/knock", shard_topic(shard_id))
     }
 
     /// DHT provider-record namespace for opt-in mesh relays (§9).
