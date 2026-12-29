@@ -16,6 +16,7 @@
 #include "platform_win.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 
 #include <rex/assert.h>
@@ -44,12 +45,25 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
   }
 
   HostThreadContext thread_context;
+#if REX_ARCH_AMD64
   thread_context.rip = ex_info->ContextRecord->Rip;
   thread_context.eflags = ex_info->ContextRecord->EFlags;
   std::memcpy(thread_context.int_registers, &ex_info->ContextRecord->Rax,
               sizeof(thread_context.int_registers));
   std::memcpy(thread_context.xmm_registers, &ex_info->ContextRecord->Xmm0,
               sizeof(thread_context.xmm_registers));
+#elif REX_ARCH_ARM64
+  // X[31] is a union with X0 to X28, Fp and Lr, in the order of HostThreadContext::x.
+  static_assert(sizeof(thread_context.x) == sizeof(ex_info->ContextRecord->X));
+  static_assert(sizeof(thread_context.v) == sizeof(ex_info->ContextRecord->V));
+  std::memcpy(thread_context.x, ex_info->ContextRecord->X, sizeof(thread_context.x));
+  thread_context.sp = ex_info->ContextRecord->Sp;
+  thread_context.pc = ex_info->ContextRecord->Pc;
+  thread_context.pstate = ex_info->ContextRecord->Cpsr;
+  thread_context.fpsr = ex_info->ContextRecord->Fpsr;
+  thread_context.fpcr = ex_info->ContextRecord->Fpcr;
+  std::memcpy(thread_context.v, ex_info->ContextRecord->V, sizeof(thread_context.v));
+#endif  // REX_ARCH
 
   Exception ex;
   ex.SetNativeInfo(ex_info);
@@ -80,6 +94,7 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
 
   for (size_t i = 0; i < rex::CountOf(g_handlers) && g_handlers[i].fn; ++i) {
     if (g_handlers[i].fn(&ex, g_handlers[i].data)) {
+#if REX_ARCH_AMD64
       ex_info->ContextRecord->Rip = thread_context.rip;
       ex_info->ContextRecord->EFlags = thread_context.eflags;
       u32 modified_register_index;
@@ -95,6 +110,26 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
         std::memcpy(&ex_info->ContextRecord->Xmm0 + modified_register_index,
                     &thread_context.xmm_registers[modified_register_index], sizeof(VectorRegister));
       }
+#elif REX_ARCH_ARM64
+      u32 modified_register_index;
+      u32 modified_x_registers_remaining = ex.GetModifiedXRegisters();
+      while (rex::bit_scan_forward(modified_x_registers_remaining, &modified_register_index)) {
+        modified_x_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
+        ex_info->ContextRecord->X[modified_register_index] =
+            thread_context.x[modified_register_index];
+      }
+      u32 modified_v_registers_remaining = ex.GetModifiedVRegisters();
+      while (rex::bit_scan_forward(modified_v_registers_remaining, &modified_register_index)) {
+        modified_v_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
+        std::memcpy(&ex_info->ContextRecord->V[modified_register_index],
+                    &thread_context.v[modified_register_index], sizeof(VectorRegister));
+      }
+      ex_info->ContextRecord->Sp = thread_context.sp;
+      ex_info->ContextRecord->Pc = thread_context.pc;
+      ex_info->ContextRecord->Cpsr = static_cast<DWORD>(thread_context.pstate);
+      ex_info->ContextRecord->Fpsr = thread_context.fpsr;
+      ex_info->ContextRecord->Fpcr = thread_context.fpcr;
+#endif  // REX_ARCH
       return EXCEPTION_CONTINUE_EXECUTION;
     }
   }
