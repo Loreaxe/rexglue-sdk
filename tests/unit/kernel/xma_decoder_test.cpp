@@ -601,6 +601,53 @@ REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks a
   CHECK(after.output_buffer_valid == 1);
 }
 
+REX_TEST_CASE("XMAContext::Work allocates the decoder at the first decode and Release frees it",
+              "[kernel]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  // A packet with skip_count 0xFF holds no decodable frame.
+  auto* pkt = memory->TranslateVirtual<rex::u8*>(in_addr);
+  pkt[3] = 0xFF;
+
+  auto ctx = std::make_unique<rex::kernel::XMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = in_phys;
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 8;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  CHECK_FALSE(ctx->HasDecoder());
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+  CHECK(ctx->HasDecoder());
+
+  ctx->Release();
+  CHECK_FALSE(ctx->HasDecoder());
+  ctx->SetAllocated(true);
+  init.Store(memory->TranslateVirtual(ctx_addr));
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+  CHECK(ctx->HasDecoder());
+}
+
 REX_TEST_CASE("XMAContext::Work leaves a context whose output buffer has no blocks alone",
               "[kernel]") {
   rex::test::KernelFixture fixture;

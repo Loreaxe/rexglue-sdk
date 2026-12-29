@@ -221,6 +221,8 @@ class XMAContext {
   u32 GetID() const { return id_; }
   u32 GetGuestPtr() const { return guest_ptr_; }
   bool IsAllocated() { return is_allocated_.load(std::memory_order_acquire); }
+  /** Reports whether the context holds decoder memory. The first decode allocates it. */
+  bool HasDecoder() const { return av_context_ != nullptr; }
   bool IsEnabled() { return is_enabled_.load(std::memory_order_acquire); }
 
   void SetAllocated(bool is_allocated) {
@@ -262,6 +264,15 @@ class XMAContext {
    * A flush does not clear it because the xmaframes decoder declares no flush callback.
    */
   void ResetDecoderState();
+
+  /**
+   * Allocates the decoder on first use. A decoder has 320 contexts of more than 128 KiB each, and
+   * a title uses only some of them.
+   *
+   * @return False when the memory is not available.
+   */
+  bool EnsureDecoder();
+  void FreeDecoder();
 
   memory::RingBuffer PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data);
   int PrepareDecoder(int sample_rate, bool is_two_channel);

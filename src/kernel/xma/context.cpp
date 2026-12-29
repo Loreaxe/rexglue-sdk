@@ -45,15 +45,13 @@ XMAContext::XMAContext()
     : work_completion_event_(rex::platform::Event::CreateAutoResetEvent(false)) {}
 
 XMAContext::~XMAContext() {
-  if (av_packet_) {
-    av_packet_free(&av_packet_);
-  }
-  if (av_context_) {
-    avcodec_free_context(&av_context_);
-  }
-  if (av_frame_) {
-    av_frame_free(&av_frame_);
-  }
+  FreeDecoder();
+}
+
+void XMAContext::FreeDecoder() {
+  av_packet_free(&av_packet_);
+  avcodec_free_context(&av_context_);
+  av_frame_free(&av_frame_);
 }
 
 int XMAContext::Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr) {
@@ -61,29 +59,31 @@ int XMAContext::Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr) 
   memory_ = memory;
   guest_ptr_ = guest_ptr;
 
-  av_packet_ = av_packet_alloc();
-  REX_ASSERT(av_packet_ != nullptr);
-  av_packet_->buf = av_buffer_alloc(128 * 1024);
-
   av_codec_ = avcodec_find_decoder(AV_CODEC_ID_XMAFRAMES);
   if (!av_codec_) {
     REXAPU_FAIL(1, "XMAContext {}: Codec not found", id);
   }
 
-  av_context_ = avcodec_alloc_context3(av_codec_);
-  if (!av_context_) {
-    REXAPU_FAIL(1, "XMAContext {}: Couldn't allocate context", id);
-  }
+  return 0;
+}
 
+bool XMAContext::EnsureDecoder() {
+  if (HasDecoder()) {
+    return true;
+  }
+  av_packet_ = av_packet_alloc();
+  av_frame_ = av_frame_alloc();
+  av_context_ = avcodec_alloc_context3(av_codec_);
+  if (av_packet_) {
+    av_packet_->buf = av_buffer_alloc(128 * 1024);
+  }
+  if (!av_packet_ || !av_packet_->buf || !av_frame_ || !av_context_) {
+    FreeDecoder();
+    REXAPU_FAIL(false, "XMAContext {}: Couldn't allocate the decoder", GetID());
+  }
   av_context_->channels = 0;
   av_context_->sample_rate = 0;
-
-  av_frame_ = av_frame_alloc();
-  if (!av_frame_) {
-    REXAPU_FAIL(1, "XMAContext {}: Couldn't allocate frame", id);
-  }
-
-  return 0;
+  return true;
 }
 
 bool XMAContext::Work() {
@@ -119,7 +119,8 @@ bool XMAContext::Work() {
   const i32 minimum_subframe_decode_count =
       static_cast<i32>(subframe_decode_count_min) + data.output_buffer_padding;
 
-  if (minimum_subframe_decode_count > remaining_subframe_blocks_in_output_buffer_) {
+  if (minimum_subframe_decode_count > remaining_subframe_blocks_in_output_buffer_ ||
+      !EnsureDecoder()) {
     StoreContextMerged(data, initial_data, context_ptr);
     return true;
   }
@@ -207,6 +208,7 @@ void XMAContext::Release() {
 
   SetAllocated(false);
   ResetDecoderState();
+  FreeDecoder();
   auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
 }
