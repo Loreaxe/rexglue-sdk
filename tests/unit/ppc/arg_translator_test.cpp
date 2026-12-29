@@ -513,3 +513,67 @@ REX_TEST_CASE("Const and reference arguments travel like their plain types",
   GuestToHostThunk<&Scale>(ctx, g_test_memory);
   CHECK(ctx.f1.f64 == 3.0);
 }
+
+namespace {
+
+rex::be_f64 g_big_endian_sum;
+rex::be_u16 g_big_endian_short;
+
+rex::be_f32 AddBigEndian(rex::be_u32 a, rex::be_f32 b, rex::be_f64 c, rex::be_u16 d) {
+  g_big_endian_sum = a.Get() + b.Get() + c.Get();
+  g_big_endian_short = d;
+  return b;
+}
+
+rex::be_i32 NegativeBigEndian() {
+  return -2;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A big endian argument reads as the number in its register",
+              "[ppc][arg_translator]") {
+  PPCContext ctx = MakeStackContext();
+  ctx.r3.u64 = 0x11223344;
+  const ArgPlace first{.slot = 0, .slots = 1, .gpr = 0};
+  const auto word = ArgTranslator::GetValue<rex::be_u32>(ctx, g_test_memory, first);
+  CHECK(word.Get() == 0x11223344u);
+  CHECK(word.value == 0x44332211u);
+
+  const ArgPlace stack{.slot = 8, .slots = 1, .stack = true};
+  ArgTranslator::SetValue(ctx, g_test_memory, stack, rex::be_f32(2.25f));
+  CHECK(LoadWord(kFirstStackSlot + 4) == std::bit_cast<u32>(2.25f));
+  CHECK(ArgTranslator::GetValue<rex::be_f32>(ctx, g_test_memory, stack).Get() == 2.25f);
+}
+
+REX_TEST_CASE("Big endian numbers reach a native function and come back as its result",
+              "[ppc][arg_translator]") {
+  PPCContext ctx = MakeStackContext();
+  TranslateArgsToGuest(ctx, g_test_memory,
+                       std::tuple<rex::be_u32, rex::be_f32, rex::be_f64, rex::be_u16>(
+                           u32{4}, 0.5f, 0.25, u16{0x1234}));
+  CHECK(ctx.r3.u64 == 4);
+  CHECK(ctx.f1.f64 == 0.5);
+  CHECK(ctx.f2.f64 == 0.25);
+  CHECK(ctx.r6.u64 == 0x1234);
+
+  GuestToHostThunk<&AddBigEndian>(ctx, g_test_memory);
+  CHECK(g_big_endian_sum.Get() == 4.75);
+  CHECK(g_big_endian_short.Get() == 0x1234);
+  CHECK(ctx.f1.f64 == 0.5);
+  CHECK(ctx.r3.u64 == 4);
+
+  GuestToHostThunk<&NegativeBigEndian>(ctx, g_test_memory);
+  CHECK(ctx.r3.s64 == -2);
+}
+
+REX_TEST_CASE("A big endian guest result holds the number of its register",
+              "[ppc][arg_translator]") {
+  PPCRegister r3{};
+  PPCRegister f1{};
+  const PPCVRegister v1{};
+  r3.u64 = 0x11223344;
+  f1.f64 = 3.5;
+  CHECK(LoadGuestResult<rex::be_u32>(g_test_memory, r3, f1, v1, 0).Get() == 0x11223344u);
+  CHECK(LoadGuestResult<rex::be_f32>(g_test_memory, r3, f1, v1, 0).Get() == 3.5f);
+}

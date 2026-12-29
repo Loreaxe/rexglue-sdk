@@ -373,13 +373,10 @@ struct ArgTranslator {
     }
   }
 
-  /** Reads a big endian argument. */
+  /** Reads a big endian argument, which travels as its native type. */
   template <BigEndianType T>
-  static constexpr T GetValue(PPCContext& ctx, u8* base, const ArgPlace& arg) noexcept {
-    T result;
-    result.value = static_cast<decltype(result.value)>(
-        GetIntegerArgumentValue<sizeof(result.value)>(ctx, base, arg.slot));
-    return result;
+  static T GetValue(PPCContext& ctx, u8* base, const ArgPlace& arg) noexcept {
+    return T(GetValue<typename T::value_type>(ctx, base, arg));
   }
 
   /**
@@ -453,7 +450,9 @@ struct ArgTranslator {
   /** Writes an argument of any supported type. */
   template <typename T>
   static constexpr void SetValue(PPCContext& ctx, u8* base, const ArgPlace& arg, T value) noexcept {
-    if constexpr (FloatType<T>) {
+    if constexpr (BigEndianType<T>) {
+      SetValue<typename T::value_type>(ctx, base, arg, value.Get());
+    } else if constexpr (FloatType<T>) {
       SetFloatArgumentValue(ctx, base, arg, value, std::is_same_v<T, f32>);
     } else if constexpr (VectorType<T>) {
       SetVectorArgumentValue(ctx, base, arg, value);
@@ -474,7 +473,9 @@ class ArgPlacer {
   /** Returns the place of the next argument, which has type T. */
   template <typename T>
   constexpr ArgPlace Next() {
-    if constexpr (VectorType<T>) {
+    if constexpr (BigEndianType<T>) {
+      return Next<typename T::value_type>();
+    } else if constexpr (VectorType<T>) {
       return NextVector();
     } else if constexpr (FloatType<T>) {
       return NextFloat();
@@ -652,7 +653,9 @@ T LoadByValue(u8* base, u32 address) {
 template <typename RetT>
 void StoreHostResult(PPCContext& ctx, [[maybe_unused]] u8* base,
                      [[maybe_unused]] u32 hidden_pointer, const RetT& value) {
-  if constexpr (FloatType<RetT>) {
+  if constexpr (BigEndianType<RetT>) {
+    StoreHostResult(ctx, base, hidden_pointer, value.Get());
+  } else if constexpr (FloatType<RetT>) {
     ctx.f1.f64 = value;
   } else if constexpr (VectorType<RetT>) {
     ctx.v1 = value;
@@ -855,6 +858,8 @@ R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister&
                   [[maybe_unused]] u32 result_storage) {
   if constexpr (std::is_void_v<R>) {
     return;
+  } else if constexpr (BigEndianType<R>) {
+    return R(LoadGuestResult<typename R::value_type>(base, r3, f1, v1, result_storage));
   } else if constexpr (FloatType<R>) {
     return static_cast<R>(f1.f64);
   } else if constexpr (VectorType<R>) {

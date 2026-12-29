@@ -106,8 +106,8 @@ REX_EXPORT(__imp__XGetLanguage, GetEnglish)
 
 `REX_HOOK` reads the arguments of the host function from the guest registers by the PowerPC calling convention:
 
-- An integer, a pointer, a `be_` value and a `MappedPtr` take the next of `r3` to `r10`, then 8 byte guest stack slots from `r1 + 0x50`.
-- A float goes in the next of `f1` to `f13`, and uses up the next of `r3` to `r10`.
+- An integer, a pointer, a `be_` integer and a `MappedPtr` take the next of `r3` to `r10`, then 8 byte guest stack slots from `r1 + 0x50`.
+- A float, `be_f32` or `be_f64` goes in the next of `f1` to `f13`, and uses up the next of `r3` to `r10`.
 - A `PPCVRegister` goes in the next of `v1` to `v13`, and uses no integer slot.
 
 Three SDK types appear in hook signatures:
@@ -122,7 +122,7 @@ Three SDK types appear in hook signatures:
 | `f32`, `f64` | The float register, or the stack slot. |
 | `T*` | Null for 0, otherwise the host pointer of the guest address. |
 | `MappedPtr` | Null for 0, otherwise a host pointer that keeps its guest address. |
-| `be_u32` and the other `be_` aliases | The slot is stored as is, so reading the parameter returns the slot value with its bytes swapped. |
+| `be_u32` and the other `be_` aliases | The value of the native type, stored in big endian byte order. Reading the parameter returns the number that the guest passed. |
 | `PPCVRegister` | The vector register. |
 
 | Result type | Result |
@@ -130,7 +130,7 @@ Three SDK types appear in hook signatures:
 | `ByValue` over 8 bytes | Written through the hidden pointer that the guest passes in `r3`. The visible arguments move up by one slot. |
 | `ByValue` of 8 bytes or less | Packed into `r3`. |
 | Pointer | The guest address, in `r3`. |
-| Float | `f1`. |
+| Float, `be_f32`, `be_f64` | `f1`. |
 | Vector | `v1`. |
 | Integer | `r3`, sign or zero extended to 64 bits by the signedness of the type. |
 

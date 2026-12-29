@@ -208,3 +208,13 @@ REX_TEST_CASE("A const or reference type has the place of its plain type", "[ppc
   STATIC_REQUIRE(kPlaces[4].vr == 0);
   STATIC_REQUIRE(kPlaces[5].gpr == 4);
 }
+
+REX_TEST_CASE("A big endian float takes a float register", "[ppc][hook_shapes]") {
+  constexpr auto kPlaces = PlaceArgs<rex::be_f32, rex::be_u32, const rex::be_f64&>();
+  STATIC_REQUIRE(kPlaces[0].fpr == 0);
+  STATIC_REQUIRE(kPlaces[0].gpr == -1);
+  STATIC_REQUIRE(kPlaces[1].fpr == -1);
+  STATIC_REQUIRE(kPlaces[1].gpr == 1);
+  STATIC_REQUIRE(kPlaces[2].fpr == 1);
+  STATIC_REQUIRE(kPlaces[2].slot == 2);
+}
