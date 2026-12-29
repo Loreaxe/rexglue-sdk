@@ -534,6 +534,7 @@ class ArgPlacer {
  * Places a list of argument types.
  *
  * An argument takes the integer register of its slot, so an integer after a float skips a register.
+ * A const or reference type has the place of the type under it.
  *
  * @return One place per type, in order.
  */
@@ -541,7 +542,8 @@ template <typename... Args>
 constexpr std::array<ArgPlace, sizeof...(Args)> PlaceArgs() {
   [[maybe_unused]] detail::ArgPlacer placer;
   // A braced list evaluates its elements from left to right.
-  return std::array<ArgPlace, sizeof...(Args)>{placer.template Next<Args>()...};
+  return std::array<ArgPlace, sizeof...(Args)>{
+      placer.template Next<std::remove_cvref_t<Args>>()...};
 }
 
 /**
@@ -578,7 +580,8 @@ void TranslateArgsToGuest([[maybe_unused]] PPCContext& ctx, [[maybe_unused]] u8*
                           [[maybe_unused]] const std::tuple<TArgs...>& tpl) noexcept {
   static constexpr auto kPlaces = PlaceArgs<TArgs...>();
   [&]<size_t... I>(std::index_sequence<I...>) {
-    (ArgTranslator::SetValue<TArgs>(ctx, base, kPlaces[I], std::get<I>(tpl)), ...);
+    (ArgTranslator::SetValue<std::remove_cvref_t<TArgs>>(ctx, base, kPlaces[I], std::get<I>(tpl)),
+     ...);
   }(std::index_sequence_for<TArgs...>{});
 }
 
@@ -717,8 +720,9 @@ template <auto Func, typename R, typename... Params, size_t... I>
 void CallNative(PPCContext& ctx, [[maybe_unused]] u8* base,
                 [[maybe_unused]] R (*signature)(Params...), std::index_sequence<I...>) {
   [[maybe_unused]] static constexpr auto kPlaces = PlaceFunctionArgs<Func>();
-  ResultWriter<R>(ctx, base).StoreResultOf(
-      [&]() -> R { return Func(ArgTranslator::GetValue<Params>(ctx, base, kPlaces[I])...); });
+  ResultWriter<R>(ctx, base).StoreResultOf([&]() -> R {
+    return Func(ArgTranslator::GetValue<std::remove_cvref_t<Params>>(ctx, base, kPlaces[I])...);
+  });
 }
 
 }  // namespace detail

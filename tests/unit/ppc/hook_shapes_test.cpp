@@ -196,3 +196,15 @@ REX_TEST_CASE("A hidden return pointer moves the 8th argument to the stack", "[p
   using Plain = ByValue<rex::be_u32> (*)(u32);
   STATIC_REQUIRE(PlaceSignatureArgs(static_cast<Plain>(nullptr))[0].gpr == 0);
 }
+
+REX_TEST_CASE("A const or reference type has the place of its plain type", "[ppc][hook_shapes]") {
+  constexpr auto kPlaces =
+      PlaceArgs<const f32, const f64&, f32&&, const u32&, const PPCVRegister&, u32>();
+  STATIC_REQUIRE(kPlaces[0].fpr == 0);
+  STATIC_REQUIRE(kPlaces[0].gpr == -1);
+  STATIC_REQUIRE(kPlaces[1].fpr == 1);
+  STATIC_REQUIRE(kPlaces[2].fpr == 2);
+  STATIC_REQUIRE(kPlaces[3].gpr == 3);
+  STATIC_REQUIRE(kPlaces[4].vr == 0);
+  STATIC_REQUIRE(kPlaces[5].gpr == 4);
+}

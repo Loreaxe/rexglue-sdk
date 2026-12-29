@@ -491,3 +491,25 @@ REX_TEST_CASE("An exception out of a call leaves the register file as it was",
   CHECK(ctx.r31.u64 == 0x31);
   CHECK(ctx.r1.u32 == kStackPointer - 0x50);
 }
+
+namespace {
+
+f64 Scale(const f32& factor, const u32& count) {
+  return static_cast<f64>(factor) * count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Const and reference arguments travel like their plain types",
+              "[ppc][arg_translator]") {
+  PPCContext ctx = MakeStackContext();
+  const f32 factor = 0.5f;
+  const u32 count = 6;
+  TranslateArgsToGuest(ctx, g_test_memory, std::tuple<const f32&, const u32>(factor, count));
+  CHECK(ctx.f1.f64 == 0.5);
+  CHECK(ctx.r3.u64 == 0);
+  CHECK(ctx.r4.u64 == 6);
+
+  GuestToHostThunk<&Scale>(ctx, g_test_memory);
+  CHECK(ctx.f1.f64 == 3.0);
+}
