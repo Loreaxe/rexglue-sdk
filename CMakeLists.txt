@@ -54,6 +54,7 @@ set(REXGLUE_CAPSTONE_DIR
     ""
     CACHE PATH "Source folder of Capstone 6, for REXGLUE_TRACY_INGAME"
 )
+option(REXGLUE_TRACY_OPTIONAL "Windows: let the libraries load without TracyClient.dll" OFF)
 option(REXGLUE_PROFILE_RELEASE "Keep Tracy and the perf counters in the Release configuration" OFF)
 option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)
@@ -391,6 +392,17 @@ message(STATUS "  Perf Counters: ${REXGLUE_ENABLE_PERF_COUNTERS}")
 message(STATUS "===========================================")
 
 include(cmake/rexglue_export_targets.cmake)
+
+if (WIN32 AND REXGLUE_ENABLE_TRACY AND REXGLUE_TRACY_OPTIONAL)
+  foreach (target IN LISTS REXGLUE_INSTALL_TARGETS REXGLUE_MODULE_TARGETS)
+    get_target_property(_target_type ${target} TYPE)
+    if (_target_type MATCHES "^(SHARED|MODULE)_LIBRARY$" AND NOT target STREQUAL "TracyClient")
+      target_sources(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tracy_absent.cpp)
+      target_link_options(${target} PRIVATE "LINKER:/DELAYLOAD:$<TARGET_FILE_NAME:TracyClient>")
+      target_link_libraries(${target} PRIVATE delayimp)
+    endif ()
+  endforeach ()
+endif ()
 
 # SDK install/export rules (skipped when consumed as a subdirectory)
 if (PROJECT_IS_TOP_LEVEL)
