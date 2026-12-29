@@ -601,6 +601,35 @@ REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks a
   CHECK(after.output_buffer_valid == 1);
 }
 
+REX_TEST_CASE("XMAContext::Work leaves a context whose output buffer has no blocks alone",
+              "[kernel]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, 2048);
+
+  auto ctx = std::make_unique<rex::kernel::XMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  auto* guest = memory->TranslateVirtual<rex::u8*>(ctx_addr);
+  rex::kernel::XMA_CONTEXT_DATA init(guest);
+  init.input_buffer_0_ptr = memory->GetPhysicalAddress(in_addr);
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.output_buffer_ptr = memory->GetPhysicalAddress(in_addr);
+  init.output_buffer_block_count = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.Store(guest);
+  std::array<rex::u8, 64> before{};
+  std::memcpy(before.data(), guest, before.size());
+
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+  CHECK(std::memcmp(before.data(), guest, before.size()) == 0);
+}
+
 REX_TEST_CASE("XMAContext::Work clears output_buffer_valid when writes fill and wrap the ring",
               "[kernel]") {
   rex::test::KernelFixture fixture;

@@ -98,7 +98,8 @@ bool XMAContext::Work() {
   XMA_CONTEXT_DATA data(context_ptr);
   const XMA_CONTEXT_DATA initial_data = data;
 
-  if (!data.output_buffer_valid) {
+  // The offsets in the ring wrap at its size, so an output buffer of 0 blocks cannot hold one.
+  if (!data.output_buffer_valid || data.output_buffer_block_count == 0) {
     return true;
   }
 
