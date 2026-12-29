@@ -35,7 +35,12 @@ class GuardedStream final : public NodeStream {
     return inner_->Read(buffer, offset);
   }
 
+  // Asked at every write, as the owner may be done with the folder while the title still holds the
+  // file open.
   [[nodiscard]] Result<size_t> Write(std::span<const u8> buffer, u64 offset) override {
+    if (!guard_->BeforeChange()) {
+      return Err<size_t>(Refused(path_));
+    }
     auto written = inner_->Write(buffer, offset);
     if (!written) {
       guard_->OnWriteFailed(path_);
@@ -46,6 +51,9 @@ class GuardedStream final : public NodeStream {
   }
 
   [[nodiscard]] Result<void> SetLength(u64 length) override {
+    if (!guard_->BeforeChange()) {
+      return Err(Refused(path_));
+    }
     auto set = inner_->SetLength(length);
     if (!set) {
       guard_->OnWriteFailed(path_);

@@ -69,7 +69,8 @@ class IWriteGuard {
   virtual ~IWriteGuard() = default;
 
   /**
-   * Runs before a file or folder is created, removed, moved, emptied or opened for writing.
+   * Runs before a file or folder is created, removed, moved, emptied or opened for writing, and
+   * before each write to an open file.
    *
    * @return False to refuse the change. Nothing on the host has been touched then.
    */
