@@ -28,6 +28,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | inja | submodule | [pantor/inja](https://github.com/pantor/inja) v3.5.0 | MIT | `rexglue` tool | attribution |
 | nlohmann-json | inside inja | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | MIT | `rexglue` tool | attribution |
 | tracy | submodule | [wolfpld/tracy](https://github.com/wolfpld/tracy) v0.13.1 | BSD-3-Clause | `TracyClient` when `REXGLUE_ENABLE_TRACY` is on | attribution |
+| tracy-ingame | vendored | our capture calls, and changes to files of Tracy v0.13.1 | BSD-3-Clause, `LICENSE` of the SDK and of Tracy | `TracyClient` when `REXGLUE_TRACY_INGAME` is on | as Tracy |
 | excrypt | submodule | [emoose/ExCrypt](https://github.com/emoose/ExCrypt) `0880945` | BSD-3-Clause, and the licenses of its parts below | `rexfilesystem`, `rexkernel` | attribution |
 | excrypt-overlay | vendored | our own `excrypt_bn_mod.cpp`, and `excrypt_aes.c` of ExCrypt without its AES-NI path | BSD-3-Clause, `LICENSE` of the SDK and of ExCrypt | as excrypt | attribution |
 | spdlog | submodule | [gabime/spdlog](https://github.com/gabime/spdlog) `79524dd` | MIT | `rexbase` | attribution |
@@ -69,6 +70,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Name | Upstream and version | License | License files | Included in | Obligation |
 |---|---|---|---|---|---|
 | Vulkan loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) vulkan-sdk-1.4.363.0, from the Vulkan SDK 1.4.363.1 | Apache-2.0 and others | `docs/licenses/Vulkan-Loader/LICENSE.txt`, `docs/licenses/Vulkan-Loader/LICENSES` | macOS install | license text |
+| Capstone | [capstone-engine/capstone](https://github.com/capstone-engine/capstone) 6, from the folder in `REXGLUE_CAPSTONE_DIR` | BSD-3-Clause, NCSA for the parts from LLVM | `LICENSES` of Capstone | `TracyClient` when `REXGLUE_TRACY_INGAME` is on | attribution |
 | MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) v1.4.1, from the Vulkan SDK 1.4.363.1 | Apache-2.0 | `docs/licenses/MoltenVK/LICENSE` | macOS install | license text |
 | Windows SDK | the Windows SDK of the build | Microsoft SDK license | none | build only | none |
 | D3DCompiler and DXC | `D3DCompiler_47.dll` and `dxcompiler.dll`, loaded from the system at run time | Microsoft | none | not copied | none |

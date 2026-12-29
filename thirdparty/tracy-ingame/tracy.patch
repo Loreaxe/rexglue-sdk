@@ -1,0 +1,581 @@
+diff --git a/public/client/TracyProfiler.cpp b/public/client/TracyProfiler.cpp
+--- a/public/client/TracyProfiler.cpp
++++ b/public/client/TracyProfiler.cpp
+@@ -594,10 +594,11 @@ static const char* GetHostInfo()
+ #endif
+ 
+ #if defined _WIN32
+-    InitWinSock();
+-
+-    char hostname[512];
+-    gethostname( hostname, 512 );
++    // the transport is in-process (TracySocket.hpp), so nothing here may pull in
++    // Winsock; the machine name comes from kernel32 instead of gethostname.
++    char hostname[MAX_COMPUTERNAME_LENGTH + 1] = {};
++    DWORD hostnameSz = sizeof( hostname );
++    if( !GetComputerNameA( hostname, &hostnameSz ) ) hostname[0] = '\0';
+ 
+ #  if defined TRACY_WIN32_NO_DESKTOP
+     const char* user = "";
+diff --git a/public/client/TracySysTrace.cpp b/public/client/TracySysTrace.cpp
+--- a/public/client/TracySysTrace.cpp
++++ b/public/client/TracySysTrace.cpp
+@@ -1,3 +1,11 @@
++// THIS PROCESS ONLY. The kernel hands Tracy every context switch, wakeup and thread event on the
++// machine (ETW's kernel logger has no per-process filter; Linux's sched tracepoints are opened
++// for every task). This copy keeps only what concerns this process: a switch is recorded when one
++// side is our thread, and every other process's thread becomes the single OtherProcessThread id,
++// so a core's timeline still reads "program / something else / idle" without naming anything that is
++// not ours. Wakeups and thread events are kept for our threads only, and external-name lookups
++// answer "other process" without opening another process. Samples were already ours.
++
+ #include "TracyDebug.hpp"
+ #include "TracyStringHelpers.hpp"
+ #include "TracySysTrace.hpp"
+@@ -56,6 +64,8 @@ static int GetSamplingPeriod()
+ #    include <evntcons.h>
+ #    include <psapi.h>
+ #    include <winternl.h>
++#    include <tlhelp32.h>
++#    include <unordered_set>
+ 
+ #    include "../common/TracyAlloc.hpp"
+ #    include "../common/TracySystem.hpp"
+@@ -75,6 +85,36 @@ static TRACEHANDLE s_traceHandle2;
+ static EVENT_TRACE_PROPERTIES* s_prop;
+ static DWORD s_pid;
+ 
++// this process's threads, seeded at SysTraceStart (before the consumer thread exists) and
++// then grown only by EventRecordCallback on the consumer thread from thread start/rundown events.
++// An entry is never removed: a thread's last switch-out can arrive after its end event.
++static std::unordered_set<uint32_t> s_ownThreads;
++static constexpr uint32_t OtherProcessThread = 0xFFFFFFFE;
++
++static uint32_t OwnOrOther( uint32_t tid )
++{
++    return tid == 0 || s_ownThreads.count( tid ) != 0 ? tid : OtherProcessThread;
++}
++
++static void SeedOwnThreads()
++{
++    s_ownThreads.clear();
++    const auto snapshot = CreateToolhelp32Snapshot( TH32CS_SNAPTHREAD, 0 );
++    if( snapshot == INVALID_HANDLE_VALUE ) return;
++    THREADENTRY32 entry;
++    entry.dwSize = sizeof( entry );
++    if( Thread32First( snapshot, &entry ) )
++    {
++        do
++        {
++            if( entry.th32OwnerProcessID == s_pid ) s_ownThreads.insert( entry.th32ThreadID );
++            entry.dwSize = sizeof( entry );
++        }
++        while( Thread32Next( snapshot, &entry ) );
++    }
++    CloseHandle( snapshot );
++}
++
+ static EVENT_TRACE_PROPERTIES* s_propVsync;
+ static TRACEHANDLE s_traceHandleVsync;
+ static TRACEHANDLE s_traceHandleVsync2;
+@@ -167,22 +207,28 @@ void WINAPI EventRecordCallback( PEVENT_RECORD record )
+         if( hdr.EventDescriptor.Opcode == 36 )
+         {
+             const auto cswitch = (const CSwitch*)record->UserData;
++            const uint32_t oldThread = OwnOrOther( cswitch->oldThreadId );
++            const uint32_t newThread = OwnOrOther( cswitch->newThreadId );
++            if( oldThread == newThread ) return;  // between two other processes
++            const bool oldOther = oldThread == OtherProcessThread;
++            const bool newOther = newThread == OtherProcessThread;
+ 
+             TracyLfqPrepare( QueueType::ContextSwitch );
+             MemWrite( &item->contextSwitch.time, hdr.TimeStamp.QuadPart );
+-            MemWrite( &item->contextSwitch.oldThread, cswitch->oldThreadId );
+-            MemWrite( &item->contextSwitch.newThread, cswitch->newThreadId );
++            MemWrite( &item->contextSwitch.oldThread, oldThread );
++            MemWrite( &item->contextSwitch.newThread, newThread );
+             MemWrite( &item->contextSwitch.cpu, record->BufferContext.ProcessorNumber );
+-            MemWrite( &item->contextSwitch.oldThreadWaitReason, cswitch->oldThreadWaitReason );
+-            MemWrite( &item->contextSwitch.oldThreadState, cswitch->oldThreadState );
+-            MemWrite( &item->contextSwitch.newThreadPriority, cswitch->newThreadPriority );
+-            MemWrite( &item->contextSwitch.oldThreadPriority, cswitch->oldThreadPriority );
++            MemWrite( &item->contextSwitch.oldThreadWaitReason, oldOther ? uint8_t( 0 ) : cswitch->oldThreadWaitReason );
++            MemWrite( &item->contextSwitch.oldThreadState, oldOther ? uint8_t( 0 ) : cswitch->oldThreadState );
++            MemWrite( &item->contextSwitch.newThreadPriority, newOther ? int8_t( 0 ) : cswitch->newThreadPriority );
++            MemWrite( &item->contextSwitch.oldThreadPriority, oldOther ? int8_t( 0 ) : cswitch->oldThreadPriority );
+             MemWrite( &item->contextSwitch.previousCState, cswitch->previousCState );
+             TracyLfqCommit;
+         }
+         else if( hdr.EventDescriptor.Opcode == 50 )
+         {
+             const auto rt = (const ReadyThread*)record->UserData;
++            if( rt->threadId == 0 || s_ownThreads.count( rt->threadId ) == 0 ) return;
+ 
+             TracyLfqPrepare( QueueType::ThreadWakeup );
+             MemWrite( &item->threadWakeup.time, hdr.TimeStamp.QuadPart );
+@@ -198,6 +244,8 @@ void WINAPI EventRecordCallback( PEVENT_RECORD record )
+ 
+             uint64_t tid = tt->threadId;
+             if( tid == 0 ) return;
++            if( tt->processId != s_pid ) return;
++            s_ownThreads.insert( uint32_t( tid ) );
+             uint64_t pid = tt->processId;
+             TracyLfqPrepare( QueueType::TidToPid );
+             MemWrite( &item->tidToPid.tid, tid );
+@@ -350,6 +398,7 @@ bool SysTraceStart( int64_t& samplingPeriod )
+     if( !_GetThreadDescription ) _GetThreadDescription = (t_GetThreadDescription)GetProcAddress( GetModuleHandleA( "kernel32.dll" ), "GetThreadDescription" );
+ 
+     s_pid = GetCurrentProcessId();
++    SeedOwnThreads();
+ 
+ #if defined _WIN64
+     constexpr bool isOs64Bit = true;
+@@ -497,12 +546,27 @@ void SysTraceWorker( void* ptr )
+ 
+ void SysTraceGetExternalName( uint64_t thread, const char*& threadName, const char*& name )
+ {
++    // only this process's threads are ever looked into.
++    if( thread == OtherProcessThread )
++    {
++        threadName = CopyString( "other processes", 15 );
++        name = CopyStringFast( "other processes", 15 );
++        return;
++    }
++
+     bool threadSent = false;
+     auto hnd = OpenThread( THREAD_QUERY_INFORMATION, FALSE, DWORD( thread ) );
+     if( hnd == 0 )
+     {
+         hnd = OpenThread( THREAD_QUERY_LIMITED_INFORMATION, FALSE, DWORD( thread ) );
+     }
++    if( hnd != 0 && GetProcessIdOfThread( hnd ) != GetCurrentProcessId() )
++    {
++        CloseHandle( hnd );
++        threadName = CopyString( "other process", 13 );
++        name = CopyStringFast( "other process", 13 );
++        return;
++    }
+     if( hnd != 0 )
+     {
+         if( _GetThreadDescription )
+@@ -528,11 +592,12 @@ void SysTraceGetExternalName( uint64_t thread, const char*& threadName, const ch
+             auto status = NtQueryInformationThread( hnd, (THREADINFOCLASS)9 /*ThreadQuerySetWin32StartAddress*/, &ptr, sizeof( &ptr ), &retlen );
+             if( status == 0 )
+             {
+-                const auto phnd = OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid );
++                // the thread is ours (checked above), so this is our own address space.
++                const auto phnd = GetCurrentProcess();
+                 if( phnd != INVALID_HANDLE_VALUE )
+                 {
+                     MEMORY_BASIC_INFORMATION vmeminfo;
+-                    SIZE_T infosize = VirtualQueryEx( phnd, ptr, &vmeminfo, sizeof( vmeminfo ) );
++                    SIZE_T infosize = VirtualQuery( ptr, &vmeminfo, sizeof( vmeminfo ) );
+                     if( infosize == sizeof( vmeminfo ) )
+                     {
+                         if (vmeminfo.Type == MEM_IMAGE)
+@@ -578,7 +643,7 @@ void SysTraceGetExternalName( uint64_t thread, const char*& threadName, const ch
+             }
+             else
+             {
+-                const auto phnd = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid );
++                const auto phnd = GetCurrentProcess();
+                 if( phnd != INVALID_HANDLE_VALUE )
+                 {
+                     char buf2[1024];
+@@ -646,6 +711,8 @@ static int s_ctxBufferIdx = 0;
+ 
+ static RingBuffer* s_ring = nullptr;
+ 
++static constexpr uint32_t OtherProcessThread = 0xFFFFFFFE;
++
+ static const int ThreadHashSize = 4 * 1024;
+ static uint32_t s_threadHash[ThreadHashSize] = {};
+ 
+@@ -1501,19 +1568,29 @@ void SysTraceWorker( void* ptr )
+                             else if( prev_state & 0x0080 ) oldThreadState = 102;
+                             else                           oldThreadState = 103;
+ 
+-                            TracyLfqPrepare( QueueType::ContextSwitch );
+-                            MemWrite( &item->contextSwitch.time, t0 );
+-                            MemWrite( &item->contextSwitch.oldThread, prev_pid );
+-                            MemWrite( &item->contextSwitch.newThread, next_pid );
+-                            MemWrite( &item->contextSwitch.cpu, uint8_t( ring.GetCpu() ) );
+-                            MemWrite( &item->contextSwitch.oldThreadWaitReason, oldThreadWaitReason );
+-                            MemWrite( &item->contextSwitch.oldThreadState, oldThreadState );
+-                            MemWrite( &item->contextSwitch.previousCState, uint8_t( 0 ) );
+-                            MemWrite( &item->contextSwitch.newThreadPriority, int8_t( next_prio ) );
+-                            MemWrite( &item->contextSwitch.oldThreadPriority, int8_t( prev_prio ) );
+-                            TracyLfqCommit;
++                            const bool prevOwn = prev_pid != 0 && CurrentProcOwnsThread( prev_pid );
++                            const bool nextOwn = next_pid != 0 && CurrentProcOwnsThread( next_pid );
++                            const uint32_t oldThread = prev_pid == 0 || prevOwn ? prev_pid : OtherProcessThread;
++                            const uint32_t newThread = next_pid == 0 || nextOwn ? next_pid : OtherProcessThread;
++                            const bool oldOther = oldThread == OtherProcessThread;
++                            const bool newOther = newThread == OtherProcessThread;
+ 
+-                            if( cnt > 0 && prev_pid != 0 && CurrentProcOwnsThread( prev_pid ) )
++                            if( oldThread != newThread )  // else between two other processes
++                            {
++                                TracyLfqPrepare( QueueType::ContextSwitch );
++                                MemWrite( &item->contextSwitch.time, t0 );
++                                MemWrite( &item->contextSwitch.oldThread, oldThread );
++                                MemWrite( &item->contextSwitch.newThread, newThread );
++                                MemWrite( &item->contextSwitch.cpu, uint8_t( ring.GetCpu() ) );
++                                MemWrite( &item->contextSwitch.oldThreadWaitReason, oldOther ? uint8_t( 0 ) : oldThreadWaitReason );
++                                MemWrite( &item->contextSwitch.oldThreadState, oldOther ? uint8_t( 0 ) : oldThreadState );
++                                MemWrite( &item->contextSwitch.previousCState, uint8_t( 0 ) );
++                                MemWrite( &item->contextSwitch.newThreadPriority, newOther ? int8_t( 0 ) : int8_t( next_prio ) );
++                                MemWrite( &item->contextSwitch.oldThreadPriority, oldOther ? int8_t( 0 ) : int8_t( prev_prio ) );
++                                TracyLfqCommit;
++                            }
++
++                            if( cnt > 0 && prevOwn )
+                             {
+                                 auto trace = GetCallstackBlock( cnt, ring, traceOffset );
+ 
+@@ -1541,17 +1618,20 @@ void SysTraceWorker( void* ptr )
+                             offset += dataOffset + 8 + 16;
+                             uint32_t pid;
+                             ring.Read( &pid, offset, sizeof( uint32_t ) );
+-                            
+-                            TracyLfqPrepare( QueueType::ThreadWakeup );
+-                            MemWrite( &item->threadWakeup.time, t0 );
+-                            MemWrite( &item->threadWakeup.thread, pid );
+-                            MemWrite( &item->threadWakeup.cpu, (uint8_t)ring.GetCpu() );
+-
+-                            int8_t adjustReason = -1; // Does not exist on Linux
+-                            int8_t adjustIncrement = 0; // Should perhaps store the new prio?
+-                            MemWrite( &item->threadWakeup.adjustReason, adjustReason );
+-                            MemWrite( &item->threadWakeup.adjustIncrement, adjustIncrement );
+-                            TracyLfqCommit;
++
++                            if( pid != 0 && CurrentProcOwnsThread( pid ) )
++                            {
++                                TracyLfqPrepare( QueueType::ThreadWakeup );
++                                MemWrite( &item->threadWakeup.time, t0 );
++                                MemWrite( &item->threadWakeup.thread, pid );
++                                MemWrite( &item->threadWakeup.cpu, (uint8_t)ring.GetCpu() );
++
++                                int8_t adjustReason = -1; // Does not exist on Linux
++                                int8_t adjustIncrement = 0; // Should perhaps store the new prio?
++                                MemWrite( &item->threadWakeup.adjustReason, adjustReason );
++                                MemWrite( &item->threadWakeup.adjustIncrement, adjustIncrement );
++                                TracyLfqCommit;
++                            }
+                         }
+                         else
+                         {
+@@ -1617,69 +1697,44 @@ void SysTraceWorker( void* ptr )
+     tracy_free_fast( ringArray );
+ }
+ 
++// only this process's threads are ever looked into: /proc/self/task, never /proc/<pid>.
++// Runs on the profiler thread, so it does not touch the consumer thread's ownership cache.
+ void SysTraceGetExternalName( uint64_t thread, const char*& threadName, const char*& name )
+ {
+-    FILE* f;
+     char fn[256];
+-    sprintf( fn, "/proc/%" PRIu64 "/comm", thread );
+-    f = fopen( fn, "rb" );
+-    if( f )
++    sprintf( fn, "/proc/self/task/%" PRIu64 "/comm", thread );
++    FILE* f = thread == OtherProcessThread ? nullptr : fopen( fn, "rb" );
++    if( !f )
+     {
+-        char buf[256];
+-        const auto sz = fread( buf, 1, 256, f );
+-        if( sz > 0 && buf[sz-1] == '\n' ) buf[sz-1] = '\0';
+-        threadName = CopyString( buf );
+-        fclose( f );
++        threadName = CopyString( "other processes", 15 );
++        name = CopyStringFast( "other processes", 15 );
++        return;
+     }
+-    else
++
++    char buf[256];
++    auto sz = fread( buf, 1, 255, f );
++    fclose( f );
++    if( sz > 0 && buf[sz-1] == '\n' ) sz--;
++    buf[sz] = '\0';
++    threadName = CopyString( buf );
++
+     {
+-        threadName = CopyString( "???", 3 );
++        uint64_t pid = uint64_t( getpid() );
++        TracyLfqPrepare( QueueType::TidToPid );
++        MemWrite( &item->tidToPid.tid, thread );
++        MemWrite( &item->tidToPid.pid, pid );
++        TracyLfqCommit;
+     }
+ 
+-    sprintf( fn, "/proc/%" PRIu64 "/status", thread );
+-    f = fopen( fn, "rb" );
++    f = fopen( "/proc/self/comm", "rb" );
+     if( f )
+     {
+-        char* tmp = (char*)tracy_malloc_fast( 8*1024 );
+-        const auto fsz = (ptrdiff_t)fread( tmp, 1, 8*1024, f );
++        sz = fread( buf, 1, 255, f );
+         fclose( f );
+-
+-        int pid = -1;
+-        auto line = tmp;
+-        for(;;)
+-        {
+-            if( memcmp( "Tgid:\t", line, 6 ) == 0 )
+-            {
+-                pid = atoi( line + 6 );
+-                break;
+-            }
+-            while( line - tmp < fsz && *line != '\n' ) line++;
+-            if( *line != '\n' ) break;
+-            line++;
+-        }
+-        tracy_free_fast( tmp );
+-
+-        if( pid >= 0 )
+-        {
+-            {
+-                uint64_t _pid = pid;
+-                TracyLfqPrepare( QueueType::TidToPid );
+-                MemWrite( &item->tidToPid.tid, thread );
+-                MemWrite( &item->tidToPid.pid, _pid );
+-                TracyLfqCommit;
+-            }
+-            sprintf( fn, "/proc/%i/comm", pid );
+-            f = fopen( fn, "rb" );
+-            if( f )
+-            {
+-                char buf[256];
+-                const auto sz = fread( buf, 1, 256, f );
+-                if( sz > 0 && buf[sz-1] == '\n' ) buf[sz-1] = '\0';
+-                name = CopyStringFast( buf );
+-                fclose( f );
+-                return;
+-            }
+-        }
++        if( sz > 0 && buf[sz-1] == '\n' ) sz--;
++        buf[sz] = '\0';
++        name = CopyStringFast( buf );
++        return;
+     }
+     name = CopyStringFast( "???", 3 );
+ }
+diff --git a/server/TracyPopcnt.hpp b/server/TracyPopcnt.hpp
+--- a/server/TracyPopcnt.hpp
++++ b/server/TracyPopcnt.hpp
+@@ -1,14 +1,15 @@
+ #ifndef __TRACYPOPCNT_HPP__
+ #define __TRACYPOPCNT_HPP__
+ 
++// the in-game Worker is built for every platform, including Windows on
++// ARM64, where upstream's `__popcnt64`/`__lzcnt64` (x86 intrinsics) do not exist. Clang and GCC
++// (every build here) take the builtins, which are also right on x86 CPUs without LZCNT, where
++// `__lzcnt64` silently executes as BSR. MSVC keeps its intrinsics, with ARM64's own.
++
+ #include <limits.h>
+ #include <stdint.h>
+ 
+-#if defined _WIN64
+-#  include <intrin.h>
+-#  define TracyCountBits __popcnt64
+-#  define TracyLzcnt __lzcnt64
+-#elif defined __GNUC__ || defined __clang__
++#if defined __GNUC__ || defined __clang__
+ static inline uint64_t TracyCountBits( uint64_t i )
+ {
+     return uint64_t( __builtin_popcountll( i ) );
+@@ -17,6 +18,14 @@ static inline uint64_t TracyLzcnt( uint64_t i )
+ {
+     return uint64_t( __builtin_clzll( i ) );
+ }
++#elif defined _WIN64 && ( defined _M_ARM64 || defined _M_ARM64EC )
++#  include <intrin.h>
++#  define TracyCountBits _CountOneBits64
++#  define TracyLzcnt _CountLeadingZeros64
++#elif defined _WIN64
++#  include <intrin.h>
++#  define TracyCountBits __popcnt64
++#  define TracyLzcnt __lzcnt64
+ #else
+ static inline uint64_t TracyCountBits( uint64_t i )
+ {
+diff --git a/server/TracyWorker.cpp b/server/TracyWorker.cpp
+--- a/server/TracyWorker.cpp
++++ b/server/TracyWorker.cpp
+@@ -6837,44 +6837,57 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+     const auto time = TscTime( RefTime( m_refTimeCtx, ev.time ) );
+     if( m_data.lastTime < time ) m_data.lastTime = time;
+ 
++    constexpr uint32_t OtherProcessThread = 0xFFFFFFFE;
++
+     if( ev.cpu >= m_data.cpuDataCount ) m_data.cpuDataCount = ev.cpu + 1;
+     auto& cs = m_data.cpuData[ev.cpu].cs;
+-    if( ev.oldThread != 0 )
++
++    // Per-thread context switch timeline is only tracked for our own threads, not the synthetic
++    // OtherProcessThread (which runs on multiple CPU cores simultaneously).
++    if( ev.oldThread != 0 && ev.oldThread != OtherProcessThread )
+     {
+         auto it = m_data.ctxSwitch.find( ev.oldThread );
+         if( it != m_data.ctxSwitch.end() )
+         {
+             auto& data = it->second->v;
+-            assert( !data.empty() );
+-            auto& item = data.back();
+-            assert( item.Start() <= time );
+-            assert( item.End() == -1 );
+-            //TODO: It may happen that events are being dropped (for example due to breaking in the debugger, or we are simply too slow to handle the events)
+-            //      We should handle this properly in some way, but it is unclear how. We can't even really detect it properly here other than when cpu doesn't match.
+-            //      Something could be displayed onscreen when gaps are detected at the event ringbuffer level?
+-            item.SetEnd( time );
+-            item.SetReason( ev.oldThreadWaitReason );
+-            item.SetState( ev.oldThreadState );
+-
+-            const auto dt = time - item.Start();
+-            it->second->runningTime += dt;
+-
+-            auto tdit = m_data.cpuThreadData.find( ev.oldThread );
+-            if( tdit == m_data.cpuThreadData.end() )
++            if( !data.empty() )
+             {
+-                tdit = m_data.cpuThreadData.emplace( ev.oldThread, CpuThreadData {} ).first;
++                auto& item = data.back();
++                if( item.End() == -1 )
++                {
++                    const auto endTime = time >= item.Start() ? time : item.Start();
++                    item.SetEnd( endTime );
++                    item.SetReason( ev.oldThreadWaitReason );
++                    item.SetState( ev.oldThreadState );
++
++                    const auto dt = endTime - item.Start();
++                    it->second->runningTime += dt;
++
++                    auto tdit = m_data.cpuThreadData.find( ev.oldThread );
++                    if( tdit == m_data.cpuThreadData.end() )
++                    {
++                        tdit = m_data.cpuThreadData.emplace( ev.oldThread, CpuThreadData {} ).first;
++                    }
++                    tdit->second.runningRegions++;
++                    tdit->second.runningTime += dt;
++                }
+             }
+-            tdit->second.runningRegions++;
+-            tdit->second.runningTime += dt;
+         }
++    }
++
++    if( ev.oldThread != 0 )
++    {
+         if( !cs.empty() )
+         {
+             auto& cx = cs.back();
+-            assert( m_data.externalThreadCompress.DecompressThread( cx.Thread() ) == ev.oldThread );
+-            cx.SetEnd( time );
++            if( cx.End() == -1 )
++            {
++                cx.SetEnd( time >= cx.Start() ? time : cx.Start() );
++            }
+         }
+     }
+-    if( ev.newThread != 0 )
++
++    if( ev.newThread != 0 && ev.newThread != OtherProcessThread )
+     {
+         auto it = m_data.ctxSwitch.find( ev.newThread );
+         if( it == m_data.ctxSwitch.end() )
+@@ -6885,9 +6898,15 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+         auto& data = it->second->v;
+         ContextSwitchData* item = nullptr;
+         bool migration = false;
++        int64_t switchTime = time;
++
+         if( !data.empty() && data.back().Reason() == ContextSwitchData::Wakeup )
+         {
+             item = &data.back();
++            if( (uint64_t)item->WakeupVal() > (uint64_t)switchTime )
++            {
++                switchTime = item->WakeupVal();
++            }
+             if( data.size() > 1 )
+             {
+                 migration = data[data.size()-2].Cpu() != ev.cpu;
+@@ -6895,13 +6914,23 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+         }
+         else
+         {
+-            assert( data.empty() || (uint64_t)data.back().End() <= (uint64_t)time );
+             if( !data.empty() )
+             {
++                if( data.back().End() == -1 )
++                {
++                    // Previous context switch never closed (dropped switch-out event).
++                    // Close it now at switch-in time so intervals remain valid.
++                    data.back().SetEnd( time >= data.back().Start() ? time : data.back().Start() );
++                }
++                else if( (uint64_t)data.back().End() > (uint64_t)time )
++                {
++                    // Clock skew between CPU cores: ensure time advances monotonically.
++                    switchTime = data.back().End();
++                }
+                 migration = data.back().Cpu() != ev.cpu;
+             }
+             item = &data.push_next();
+-            item->SetWakeup( time );
++            item->SetWakeup( switchTime );
+             item->SetWakeupCpu( ev.cpu );
+ 
+             if ( it->second->pendingWakeUp.time != 0 )
+@@ -6909,11 +6938,8 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+                 auto wakeupTime = it->second->pendingWakeUp.time;
+                 if ( data.size() > 1 )
+                 {
+-                    // Sometimes the OS tell us it scheduled a thread that was still alive but on the
+-                    // verge of being switched out. We thus end up with `wakeup < switchout`. 
+-                    // So instead, compare with the previous wakeup.
+                     const auto previousWakeup = data[data.size() - 2].WakeupVal();
+-                    if ( previousWakeup <= wakeupTime && wakeupTime <= time )
++                    if ( previousWakeup <= wakeupTime && wakeupTime <= switchTime )
+                     {
+                         item->SetWakeup( wakeupTime );
+                         item->SetWakeupCpu( it->second->pendingWakeUp.cpu );
+@@ -6922,20 +6948,13 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+                 }
+             }
+         }
+-        item->SetStart( time );
++        item->SetStart( switchTime );
+         item->SetEnd( -1 );
+         item->SetCpu( ev.cpu );
+         item->SetReason( -1 );
+         item->SetState( -1 );
+         item->SetThread( 0 );
+ 
+-        auto& cx = cs.push_next();
+-        cx.SetStart( time );
+-        cx.SetEnd( -1 );
+-        cx.SetThread( m_data.externalThreadCompress.CompressThread( ev.newThread ) );
+-
+-        CheckExternalName( ev.newThread );
+-
+         if( migration )
+         {
+             auto tdit = m_data.cpuThreadData.find( ev.newThread );
+@@ -6946,6 +6965,16 @@ void Worker::ProcessContextSwitch( const QueueContextSwitch& ev )
+             tdit->second.migrations++;
+         }
+     }
++
++    if( ev.newThread != 0 )
++    {
++        auto& cx = cs.push_next();
++        cx.SetStart( time );
++        cx.SetEnd( -1 );
++        cx.SetThread( m_data.externalThreadCompress.CompressThread( ev.newThread ) );
++
++        CheckExternalName( ev.newThread );
++    }
+ }
+ 
+ void Worker::ProcessThreadWakeup( const QueueThreadWakeup& ev )

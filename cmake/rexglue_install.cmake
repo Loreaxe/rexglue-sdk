@@ -317,6 +317,9 @@ install(FILES thirdparty/Vulkan-Headers/LICENSE.md thirdparty/Vulkan-Headers/LIC
 install(FILES src/codegen/ppc_decoder/LICENSE DESTINATION ${_licenses}/ppc_decoder)
 if (REXGLUE_ENABLE_TRACY)
   install(FILES thirdparty/tracy/LICENSE DESTINATION ${_licenses}/tracy)
+  if (REXGLUE_TRACY_INGAME)
+    install(DIRECTORY "${REXGLUE_CAPSTONE_DIR}/LICENSES/" DESTINATION ${_licenses}/capstone)
+  endif ()
 endif ()
 install(FILES LICENSE DESTINATION ${_licenses})
 install(FILES thirdparty/inja/third_party/include/nlohmann/LICENSE.MIT

@@ -394,7 +394,12 @@ if (REXGLUE_ENABLE_TRACY)
 
   find_package(Threads REQUIRED)
 
-  add_library(TracyClient SHARED ${TRACY_PUBLIC_DIR}/TracyClient.cpp)
+  set(TRACY_INGAME_SOURCES "")
+  if (REXGLUE_TRACY_INGAME)
+    include(tracy-ingame/tracy_ingame.cmake)
+  endif ()
+
+  add_library(TracyClient SHARED ${TRACY_PUBLIC_DIR}/TracyClient.cpp ${TRACY_INGAME_SOURCES})
   add_library(Tracy::TracyClient ALIAS TracyClient)
 
   target_compile_features(TracyClient PUBLIC cxx_std_11)
@@ -407,7 +412,10 @@ if (REXGLUE_ENABLE_TRACY)
   target_link_libraries(TracyClient PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
   if (WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_link_libraries(TracyClient PUBLIC ws2_32 dbghelp)
+    target_link_libraries(TracyClient PUBLIC dbghelp)
+    if (NOT REXGLUE_TRACY_INGAME)
+      target_link_libraries(TracyClient PUBLIC ws2_32)
+    endif ()
   endif ()
 
   target_compile_definitions(
@@ -419,8 +427,29 @@ if (REXGLUE_ENABLE_TRACY)
 
   # Tracy's POSIX crash handler installs a SIGSEGV handler that replaces the
   # runtime's memory write-watch handler. Disable it on non-Windows platforms.
-  if (NOT WIN32)
+  # It also stops every thread, so with the Worker in the process it is off on Windows too.
+  if (NOT WIN32 OR REXGLUE_TRACY_INGAME)
     target_compile_definitions(TracyClient PUBLIC TRACY_NO_CRASH_HANDLER)
+  endif ()
+
+  if (REXGLUE_TRACY_INGAME)
+    target_compile_features(TracyClient PRIVATE cxx_std_20)
+    target_include_directories(
+      TracyClient SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tracy-ingame>
+    )
+    target_include_directories(
+      TracyClient PRIVATE ${TRACY_ROOT} ${TRACY_ROOT}/server
+                          ${CMAKE_CURRENT_SOURCE_DIR}/tracy-ingame/shim
+    )
+    target_link_libraries(TracyClient PRIVATE tracy-zstd tracy-capstone)
+    # Sampling starts with a capture, not with the client. The asserts of the Worker stop the
+    # program on data that a dropped event leaves behind.
+    target_compile_definitions(
+      TracyClient
+      PRIVATE NDEBUG
+      PUBLIC TRACY_NO_BROADCAST TRACY_SAMPLING_PROFILER_MANUAL_START
+    )
+    install(FILES tracy-ingame/rex_tracy_capture.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/tracy)
   endif ()
 
   target_compile_options(TracyClient PRIVATE -w)
@@ -437,6 +466,10 @@ if (REXGLUE_ENABLE_TRACY)
       APPEND
       PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tracy_client.map
     )
+    if (REXGLUE_TRACY_INGAME)
+      # Keeps zstd and Capstone out of the way of other copies in the process.
+      target_link_options(TracyClient PRIVATE "LINKER:--exclude-libs,ALL")
+    endif ()
   endif ()
 
   install(

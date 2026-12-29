@@ -49,6 +49,11 @@ option(REXGLUE_BUILD_PPC_TESTS "Build PPC instruction tests" OFF)
 option(REXGLUE_ENABLE_SANITIZERS "Enable UndefinedBehaviorSanitizer" OFF)
 option(REXGLUE_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(REXGLUE_ENABLE_TRACY "Enable Tracy profiler integration" ON)
+option(REXGLUE_TRACY_INGAME "Let a program record and read its own Tracy capture" OFF)
+set(REXGLUE_CAPSTONE_DIR
+    ""
+    CACHE PATH "Source folder of Capstone 6, for REXGLUE_TRACY_INGAME"
+)
 option(REXGLUE_PROFILE_RELEASE "Keep Tracy and the perf counters in the Release configuration" OFF)
 option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)

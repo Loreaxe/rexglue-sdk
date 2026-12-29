@@ -15,3 +15,6 @@
 *.obj binary
 *.o binary
 *.pdb binary
+
+# Holds context lines of Tracy as they are
+*.patch -whitespace

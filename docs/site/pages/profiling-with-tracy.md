@@ -18,6 +18,18 @@
 
 You can disconnect and connect again while the title runs.
 
+## Record Without the Profiler
+
+An SDK built with [`REXGLUE_TRACY_INGAME`](reference/cmake.md#sdk-build-options) records inside the program. The calls are in `rex_tracy_capture.h`:
+
+1. Start the program with `--perf.profiler=true`.
+2. Call `RexTracyCaptureStart`. It takes a memory limit in bytes, and 1 to also sample the threads of the program.
+3. Call `RexTracyCaptureStop`, then `RexTracyCaptureSave` to write a `.tracy` file for the Tracy profiler.
+
+`RexTracyGetZones`, `RexTracyGetZoneStats` and the other `RexTracyGet` calls read a capture while it runs or after it stops, for an overlay in the program. `RexTracyCaptureSaveOnCrash` saves a running capture from a crash handler.
+
+Such an SDK opens no network port, so the Tracy profiler cannot connect to the program. It records only the program itself: its share of the CPU time, its own threads, and one name for the threads of all other programs.
+
 ## Read the Recording
 
 Start with the plots, then look at the thread of the command processor, then at the GPU.
