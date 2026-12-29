@@ -22,6 +22,7 @@
 #include <stop_token>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <rex/logging/log_category.h>
 #include <rex/memory/endian.h>
@@ -36,6 +37,7 @@
 #include <rex/kernel/object/object_pin.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/platform/sync.h>
+#include <rex/xam/sockets.h>
 
 #if REX_PLATFORM_WIN32
 #include <WinSock2.h>
@@ -1101,6 +1103,16 @@ int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u3
     SetSendError(*this);
   }
   return ret;
+}
+
+std::vector<SocketInfo> ListSockets(kernel::IObjectTable& table) {
+  std::vector<SocketInfo> sockets;
+  for (auto& sock : table.All<SocketObject>()) {
+    sockets.push_back({.handle = sock.GetHandle(),
+                       .port = sock->virtual_socket->GetPort(),
+                       .host_socket = static_cast<u64>(sock->socket.GetHandle())});
+  }
+  return sockets;
 }
 
 void ShutdownSockets(kernel::IObjectTable& table) {
