@@ -20,13 +20,14 @@ if (NOT WIN32
     AND NOT APPLE
     AND NOT ANDROID
 )
+  # Headers only. The program that owns the window has the window system libraries loaded, and the
+  # Vulkan presenter loads libX11-xcb itself, so a host without one of them can still load rexgpu.
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(X11_XCB REQUIRED x11-xcb)
   pkg_check_modules(WAYLAND REQUIRED wayland-client)
   target_include_directories(
     rexgpu ${REX_GPU_SCOPE} ${X11_XCB_INCLUDE_DIRS} ${WAYLAND_INCLUDE_DIRS}
   )
-  target_link_libraries(rexgpu ${REX_GPU_SCOPE} ${X11_XCB_LIBRARIES} ${WAYLAND_LIBRARIES})
 endif ()
 
 target_include_directories(

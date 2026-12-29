@@ -30,6 +30,8 @@
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
 #if REX_PLATFORM_GNU_LINUX
+#include <rex/platform/dynlib.h>
+
 #include <X11/Xlib-xcb.h>
 #endif
 #if REX_PLATFORM_MAC
@@ -48,6 +50,42 @@ namespace shaders {
 #include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_bilinear_ps.h"
 #include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
+
+#if REX_PLATFORM_GNU_LINUX
+namespace {
+
+/**
+ * Returns the xcb connection of an Xlib display, or null after an error line in the log.
+ *
+ * libX11-xcb is loaded on first use, so only an X11 window needs it on the host.
+ */
+xcb_connection_t* GetXCBConnection(void* display) {
+  struct Library {
+    rex::platform::DynamicLibrary library;
+    decltype(&XGetXCBConnection) get_connection = nullptr;
+
+    Library() {
+      constexpr const char* kName = "libX11-xcb.so.1";
+      if (!library.Load(kName)) {
+        REXUI_ERROR("VulkanPresenter: {} could not be loaded, an X11 window needs it: {}", kName,
+                    library.GetLastError());
+        return;
+      }
+      get_connection = library.GetSymbol<decltype(&XGetXCBConnection)>("XGetXCBConnection");
+      if (!get_connection) {
+        REXUI_ERROR("VulkanPresenter: {} has no XGetXCBConnection", kName);
+      }
+    }
+  };
+  static const Library x11_xcb;
+  if (!x11_xcb.get_connection) {
+    return nullptr;
+  }
+  return x11_xcb.get_connection(static_cast<Display*>(display));
+}
+
+}  // namespace
+#endif
 
 VulkanPresenter::PaintContext::Submission::~Submission() {
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
@@ -303,8 +341,11 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         surface_create_info.sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR;
         surface_create_info.pNext = nullptr;
         surface_create_info.flags = 0;
-        surface_create_info.connection =
-            XGetXCBConnection(static_cast<Display*>(xcb_window_surface.GetDisplay()));
+        surface_create_info.connection = GetXCBConnection(xcb_window_surface.GetDisplay());
+        if (!surface_create_info.connection) {
+          REXUI_FAIL(SurfacePaintConnectResult::kFailureSurfaceUnusable,
+                     "VulkanPresenter: No xcb connection for the X11 window");
+        }
         surface_create_info.window = xcb_window_surface.GetWindowID();
         vulkan_surface_create_result = ifn.vkCreateXcbSurfaceKHR(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
