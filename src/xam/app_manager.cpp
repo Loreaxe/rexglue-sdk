@@ -18,6 +18,14 @@ namespace rex::xam {
 XAMApplet::XAMApplet(const XAMKernelInterfaces& title, u32 app_id)
     : title_(title), membase_(title.membase), app_id_(app_id) {}
 
+rex::kernel::X_HRESULT XAMApplet::DispatchMessageAsync(u32 message, u32 buffer_ptr,
+                                                       u32 buffer_length,
+                                                       [[maybe_unused]] u32 overlapped_ptr,
+                                                       bool& deferred) {
+  deferred = false;
+  return DispatchMessageSync(message, buffer_ptr, buffer_length);
+}
+
 void AppManager::RegisterApp(std::unique_ptr<XAMApplet> app) {
   REX_ASSERT(app_lookup_.count(app->GetAppID()) == 0);
   app_lookup_.insert({app->GetAppID(), app.get()});
@@ -38,7 +46,8 @@ rex::kernel::X_HRESULT AppManager::DispatchMessageSync(u32 app_id, u32 message, 
 }
 
 rex::kernel::X_HRESULT AppManager::DispatchMessageAsync(u32 app_id, u32 message, u32 buffer_ptr,
-                                                        u32 buffer_length) {
+                                                        u32 buffer_length, u32 overlapped_ptr,
+                                                        bool* deferred) {
   XAMApplet* app;
   {
     auto it = app_lookup_.find(app_id);
@@ -47,7 +56,13 @@ rex::kernel::X_HRESULT AppManager::DispatchMessageAsync(u32 app_id, u32 message,
     }
     app = it->second;
   }
-  return app->DispatchMessageSync(message, buffer_ptr, buffer_length);
+  bool app_completes = false;
+  const auto result =
+      app->DispatchMessageAsync(message, buffer_ptr, buffer_length, overlapped_ptr, app_completes);
+  if (deferred) {
+    *deferred = app_completes;
+  }
+  return result;
 }
 
 }  // namespace rex::xam

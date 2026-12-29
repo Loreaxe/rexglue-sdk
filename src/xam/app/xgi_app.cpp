@@ -9,15 +9,32 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <optional>
+#include <random>
+#include <thread>
+#include <utility>
+#include <vector>
+
 #include "xam/app/xam_apps.h"
 #include <rex/logging/log_category.h>
 #include "xam/categories.h"
 #include <rex/kernel/heap.h>
+#include <rex/kernel/thread_registry.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/platform/thread.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/app_manager.h>
 #include <rex/xam/title_lifecycle.h>
 #include "xam/stub_log.h"
+#include "xam/xam_state.h"
+
+#if REXGLUE_ENABLE_REXNET
+#include <rex/net/rexnet.h>
+#endif
 
 namespace rex {
 namespace xam {
@@ -26,8 +43,167 @@ using namespace rex::kernel;
 namespace apps {
 using namespace rex::kernel;
 
+namespace {
+
+/** The header of the results of a session search. */
+struct X_SESSION_SEARCH_HEADER {
+  be_u32 count;
+  be_u32 results_ptr;
+};
+REX_STATIC_ASSERT_SIZE(X_SESSION_SEARCH_HEADER, 8);
+
+#if REXGLUE_ENABLE_REXNET
+struct X_SESSION_SEARCH_RESULT {
+  u8 info[60]; /**< XSESSION_INFO. */
+  be_u32 open_public_slots;
+  be_u32 open_private_slots;
+  be_u32 filled_public_slots;
+  be_u32 filled_private_slots;
+  be_u32 property_count;
+  be_u32 context_count;
+  be_u32 properties_ptr;
+  be_u32 contexts_ptr;
+};
+REX_STATIC_ASSERT_SIZE(X_SESSION_SEARCH_RESULT, 92);
+
+constexpr u32 kSessionCreateHost = 0x1;
+constexpr u32 kSessionCreateUsesMatchmaking = 0x8;
+
+using SessionResults = std::vector<net::RexNet::SessionResult>;
+
+/**
+ * Writes the results of a session search.
+ *
+ * @param results_ptr The guest buffer.
+ * @param buffer_size The size of the buffer.
+ * @param max_count The results the title wants.
+ * @return The bytes written.
+ */
+u32 StoreSearchResults(const memory::GuestMembase& membase, u32 results_ptr, u32 buffer_size,
+                       u32 max_count, const SessionResults& results) {
+  auto* rexnet = net::RexNet::shared();
+  if (!rexnet || !results_ptr || buffer_size < sizeof(X_SESSION_SEARCH_HEADER)) {
+    return 0;
+  }
+  const size_t capacity =
+      (buffer_size - sizeof(X_SESSION_SEARCH_HEADER)) / sizeof(X_SESSION_SEARCH_RESULT);
+  const u32 count = static_cast<u32>(std::min({results.size(), size_t{max_count}, capacity}));
+  const u32 first = results_ptr + u32{sizeof(X_SESSION_SEARCH_HEADER)};
+  auto* header = membase.TranslateVirtual<X_SESSION_SEARCH_HEADER*>(results_ptr);
+  header->count = count;
+  header->results_ptr = count ? first : 0;
+  auto* entries = membase.TranslateVirtual<X_SESSION_SEARCH_RESULT*>(first);
+  for (u32 i = 0; i < count; ++i) {
+    const net::RexNet::SessionResult& result = results[i];
+    X_SESSION_SEARCH_RESULT& entry = entries[i];
+    std::memset(&entry, 0, sizeof(entry));
+    u8 key[20];
+    net::RexNet::OnlineKey(result.host, key);
+    net::RexNet::FillGuestSessionInfo(entry.info, result.session_id,
+                                      rexnet->VipFromOnlineKey(key).value_or(0), result.host);
+    entry.open_public_slots = result.slots_open;
+    entry.filled_public_slots =
+        result.slots_total > result.slots_open ? result.slots_total - result.slots_open : 0;
+  }
+  return static_cast<u32>(sizeof(X_SESSION_SEARCH_HEADER) +
+                          count * sizeof(X_SESSION_SEARCH_RESULT));
+}
+
+/**
+ * Finds the session of an ID, which is one of a friend, the one of an accepted invitation or the
+ * own.
+ *
+ * @param id The 8 bytes of the ID.
+ */
+SessionResults FindSession(net::RexNet& rexnet, const u8* id) {
+  net::RexNet::SessionResult result;
+  // The host counts its players itself and refuses one too many. A title joins a session that has
+  // an open slot.
+  result.slots_total = 2;
+  result.slots_open = 1;
+  // The invitation has the session it was sent for, and the presence of the host may already have
+  // another.
+  if (const auto found = rexnet.FindFriendSessionByXnkid(id)) {
+    result.host = found->first;
+    result.session_id = found->second;
+  } else if (const auto invite = rexnet.accepted_invite();
+             invite && std::memcmp(invite->session_id.data(), id, 8) == 0) {
+    result.host = invite->host;
+    result.session_id = invite->session_id;
+  } else if (const auto own = rexnet.current_session_id();
+             own && std::memcmp(own->data(), id, 8) == 0) {
+    result.host = rexnet.local_peer_id();
+    result.session_id = *own;
+  } else {
+    return {};
+  }
+  return {result};
+}
+
+/**
+ * Collects the sessions that answer a search, for up to 2.5 seconds.
+ *
+ * @param wanted The count that ends the search early.
+ */
+SessionResults CollectSessions(u32 wanted) {
+  SessionResults results;
+  for (int i = 0; i < 25; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto* rexnet = net::RexNet::shared();
+    if (!rexnet) {
+      break;
+    }
+    for (net::RexNet::SessionResult& result : rexnet->TakeSessionResults()) {
+      // Without an ID it is only listed, and this player needs an invitation to join it.
+      if (result.session_id != std::array<u8, 16>{}) {
+        results.push_back(std::move(result));
+      }
+    }
+    if (results.size() >= wanted) {
+      break;
+    }
+  }
+  return results;
+}
+#endif
+
+}  // namespace
+
 XGIApp::XGIApp(const XAMKernelInterfaces& title, rex::xam::IAchievementManager& achievements)
     : rex::xam::XAMApplet(title, 0xFB), achievements_(achievements) {}
+
+kernel::X_HRESULT XGIApp::DispatchMessageAsync(u32 message, u32 buffer_ptr, u32 buffer_length,
+                                               u32 overlapped_ptr, bool& deferred) {
+#if REXGLUE_ENABLE_REXNET
+  constexpr u32 kSessionSearch = 0x000B0016;
+  constexpr u32 kSessionSearchEx = 0x000B001C;
+  if (auto* rexnet = net::RexNet::shared();
+      rexnet && overlapped_ptr && (message == kSessionSearch || message == kSessionSearchEx)) {
+    // Both messages begin with the same fields.
+    const auto* args = membase_.TranslateVirtual<const be_u32*>(buffer_ptr);
+    const u32 wanted = args[2];
+    const u32 results_size = args[6];
+    const u32 results_ptr = args[7];
+    rexnet->SessionSearch();
+    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+        overlapped_ptr,
+        rex::MoveOnlyFunction<kernel::CompletionOptions()>(
+            [membase = membase_, wanted, results_size, results_ptr] {
+              const SessionResults results = CollectSessions(wanted);
+              const u32 length =
+                  StoreSearchResults(membase, results_ptr, results_size, wanted, results);
+              REXXAM_INFO("XSessionSearch: {} sessions", results.size());
+              return kernel::CompletionOptions{.result = kernel::X_ERROR_SUCCESS,
+                                               .extended_error = kernel::X_ERROR_SUCCESS,
+                                               .length = length};
+            }));
+    deferred = true;
+    return kernel::X_ERROR_IO_PENDING;
+  }
+#endif
+  return XAMApplet::DispatchMessageAsync(message, buffer_ptr, buffer_length, overlapped_ptr,
+                                         deferred);
+}
 
 kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) {
   switch (message) {
@@ -45,6 +221,11 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       u32 context_value = args->context_value;
       REXXAM_DEBUG("XGIUserSetContextEx({:08X}, {:08X}, {:08X})", user_index, context_id,
                    context_value);
+#if REXGLUE_ENABLE_REXNET
+      if (auto* rexnet = net::RexNet::shared()) {
+        rexnet->OnGuestContext(context_id, context_value);
+      }
+#endif
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0007: {
@@ -62,6 +243,11 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       u32 value_ptr = args->value_ptr;
       REXXAM_DEBUG("XGIUserSetPropertyEx({:08X}, {:08X}, {}, {:08X})", user_index, property_id,
                    value_size, value_ptr);
+#if REXGLUE_ENABLE_REXNET
+      if (auto* rexnet = net::RexNet::shared(); rexnet && value_ptr && value_size) {
+        rexnet->OnGuestProperty(property_id, membase_.TranslateVirtual(value_ptr), value_size);
+      }
+#endif
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0008: {
@@ -136,6 +322,24 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
           "{:08X})",
           session_ptr, flags, num_slots_public, num_slots_private, user_xuid, session_info_ptr,
           nonce_ptr);
+#if REXGLUE_ENABLE_REXNET
+      if (auto* rexnet = net::RexNet::shared()) {
+        // A player who joins has the information of the session from the search or the invitation.
+        if ((flags & kSessionCreateHost) && session_info_ptr) {
+          const auto slots =
+              static_cast<u8>(std::min<u64>(u64{num_slots_public} + num_slots_private, 255));
+          const auto session_id =
+              rexnet->SessionCreate((flags & kSessionCreateUsesMatchmaking) != 0, slots, slots);
+          net::RexNet::FillGuestSessionInfo(membase_.TranslateVirtual(session_info_ptr), session_id,
+                                            net::RexNet::kLocalVip, rexnet->local_peer_id());
+        }
+        if (nonce_ptr) {
+          std::random_device random;
+          memory::store<be_u64>(membase_.TranslateVirtual(nonce_ptr),
+                                (u64{random()} << 32) | random());
+        }
+      }
+#endif
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0011: {
@@ -155,6 +359,11 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
 
       REXXAM_DEBUG("XGISessionDelete({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
 
+#if REXGLUE_ENABLE_REXNET
+      if (auto* rexnet = net::RexNet::shared()) {
+        rexnet->SessionDelete();
+      }
+#endif
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0012: {
@@ -177,6 +386,19 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       REXXAM_DEBUG("{}({:08X}, {}, {}, {:08X}, {:08X})",
                    is_local ? "XGISessionJoinLocal" : "XGISessionJoinRemote", session_ptr,
                    user_count, xuid_array_ptr, user_index_array, private_slots_array);
+      return kernel::X_E_SUCCESS;
+    }
+    case 0x000B0013: {
+      struct {
+        be_u32 session_ptr;
+        be_u32 user_count;
+        be_u32 xuid_array_ptr;
+      }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
+      REXXAM_DEBUG("{}({:08X}, {})",
+                   args->xuid_array_ptr == 0 ? "XGISessionLeaveLocal" : "XGISessionLeaveRemote",
+                   u32{args->session_ptr}, u32{args->user_count});
+      // A title gives the slot of the player back only when this succeeds, and a session whose
+      // slots stay filled takes no one new.
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0014: {
@@ -392,32 +614,33 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       return kernel::X_E_SUCCESS;
     }
     case 0x000B001B: {
-      REX_ASSERT(!buffer_length || buffer_length == 32);
-
       struct {
         be_u32 user_index;
-        be_u32 num_session_ids;
-        be_u32 session_ids_ptr;
+        u8 session_id[8]; /**< The XNKID itself, which the title passes by value. */
         be_u32 results_buffer_size;
         be_u32 search_results_ptr;
-        be_u32 reserved1;
-        be_u32 reserved2;
-        be_u32 reserved3;
       }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
-      REX_STATIC_ASSERT_SIZE(decltype(*args), 32);
-      u32 user_index = args->user_index;
-      u32 num_session_ids = args->num_session_ids;
-      u32 session_ids_ptr = args->session_ids_ptr;
-      u32 results_buffer_size = args->results_buffer_size;
-      u32 search_results_ptr = args->search_results_ptr;
-      u32 reserved1 = args->reserved1;
-      u32 reserved2 = args->reserved2;
-      u32 reserved3 = args->reserved3;
-
-      REXXAM_DEBUG("XSessionSearchByID({}, {:08X}, {:08X}, {:08X}, {:08X}, {}, {}, {})", user_index,
-                   num_session_ids, session_ids_ptr, results_buffer_size, search_results_ptr,
-                   reserved1, reserved2, reserved3);
-
+      REX_STATIC_ASSERT_SIZE(decltype(*args), 20);
+      const u32 user_index = args->user_index;
+      const u32 results_buffer_size = args->results_buffer_size;
+      const u32 search_results_ptr = args->search_results_ptr;
+      REXXAM_DEBUG("XSessionSearchByID({}, {:016X}, {}, {:08X})", user_index,
+                   u64{memory::load<be_u64>(args->session_id)}, results_buffer_size,
+                   search_results_ptr);
+      if (!search_results_ptr || results_buffer_size < sizeof(X_SESSION_SEARCH_HEADER)) {
+        return kernel::X_E_SUCCESS;
+      }
+#if REXGLUE_ENABLE_REXNET
+      if (auto* rexnet = net::RexNet::shared()) {
+        const SessionResults results = FindSession(*rexnet, args->session_id);
+        StoreSearchResults(membase_, search_results_ptr, results_buffer_size, 1, results);
+        REXXAM_INFO("XSessionSearchByID: {}", results.empty() ? "no session" : "found");
+        return kernel::X_E_SUCCESS;
+      }
+#endif
+      auto* header = membase_.TranslateVirtual<X_SESSION_SEARCH_HEADER*>(search_results_ptr);
+      header->count = 0;
+      header->results_ptr = 0;
       return kernel::X_E_SUCCESS;
     }
     case 0x000B001F: {
@@ -486,8 +709,7 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0025: {
-      REX_ASSERT(!buffer_length || buffer_length == 20);
-
+      // Titles pass more than one length.
 #pragma pack(push, 4)
       struct {
         be_u32 obj_ptr;
@@ -508,8 +730,7 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
       return kernel::X_E_SUCCESS;
     }
     case 0x000B0026: {
-      REX_ASSERT(!buffer_length || buffer_length == 20);
-
+      // Titles pass more than one length.
 #pragma pack(push, 4)
       struct {
         be_u32 obj_ptr;

@@ -56,15 +56,18 @@ struct XMSGSTARTIOREQUEST_UNKNOWNARG {
 kernel::X_HRESULT XMsgStartIORequestEx(u32 app, u32 message, u32 overlapped_ptr, u32 buffer_ptr,
                                        u32 buffer_length,
                                        [[maybe_unused]] XMSGSTARTIOREQUEST_UNKNOWNARG* unknown) {
-  auto result =
-      CurrentXAM().GetAppManager().DispatchMessageAsync(app, message, buffer_ptr, buffer_length);
+  bool deferred = false;
+  auto result = CurrentXAM().GetAppManager().DispatchMessageAsync(
+      app, message, buffer_ptr, buffer_length, overlapped_ptr, &deferred);
   if (result == kernel::X_E_NOTFOUND) {
     REXXAM_ERROR("XMsgStartIORequestEx: app {:08X} undefined", app);
     result = kernel::X_E_INVALIDARG;
     CurrentTitle().threads.GetCallingThread()->SetLastError(kernel::X_ERROR_NOT_FOUND);
   }
   if (overlapped_ptr) {
-    CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr, {.result = result});
+    if (!deferred) {
+      CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr, {.result = result});
+    }
     result = kernel::X_ERROR_IO_PENDING;
   }
   if (result == kernel::X_ERROR_SUCCESS || result == kernel::X_ERROR_IO_PENDING) {

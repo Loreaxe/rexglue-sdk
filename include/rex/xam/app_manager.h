@@ -57,6 +57,19 @@ class REX_XAM_API XAMApplet {
   virtual rex::kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr,
                                                      u32 buffer_length) = 0;
 
+  /**
+   * Processes a message of an IO request, which may finish after this returns.
+   *
+   * The default handles it as DispatchMessageSync does.
+   *
+   * @param buffer_ptr The guest address of the message buffer.
+   * @param overlapped_ptr The guest address of the overlapped block, 0 for none.
+   * @param[out] deferred True when the app completes the overlapped block itself.
+   */
+  virtual rex::kernel::X_HRESULT DispatchMessageAsync(u32 message, u32 buffer_ptr,
+                                                      u32 buffer_length, u32 overlapped_ptr,
+                                                      bool& deferred);
+
   virtual ~XAMApplet() = default;
 
  protected:
@@ -91,15 +104,17 @@ class AppManager {
   REX_XAM_API rex::kernel::X_HRESULT DispatchMessageSync(u32 app_id, u32 message, u32 buffer_ptr,
                                                          u32 buffer_length);
   /**
-   * Sends an asynchronous message to the app with the given ID, delivered through
-   * DispatchMessageSync.
+   * Sends an asynchronous message to the app with the given ID.
    *
    * @param app_id The ID of the receiving app.
    * @param buffer_ptr The guest address of the message buffer.
+   * @param overlapped_ptr The guest address of the overlapped block, 0 for none.
+   * @param[out] deferred Optional, true when the app completes the overlapped block itself.
    * @return X_E_NOTFOUND when no app has the ID, else the result of the app.
    */
   REX_XAM_API rex::kernel::X_HRESULT DispatchMessageAsync(u32 app_id, u32 message, u32 buffer_ptr,
-                                                          u32 buffer_length);
+                                                          u32 buffer_length, u32 overlapped_ptr = 0,
+                                                          bool* deferred = nullptr);
 
  private:
   std::vector<std::unique_ptr<XAMApplet>> apps_;

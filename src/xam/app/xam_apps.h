@@ -58,6 +58,10 @@ class XGIApp : public rex::xam::XAMApplet {
 
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
+  /** Runs a session search while the title goes on. Every other message is handled at once. */
+  kernel::X_HRESULT DispatchMessageAsync(u32 message, u32 buffer_ptr, u32 buffer_length,
+                                         u32 overlapped_ptr, bool& deferred) override;
+
  private:
   rex::xam::IAchievementManager& achievements_;
 };
