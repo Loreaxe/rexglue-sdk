@@ -15,6 +15,7 @@
 #include <bit>
 #include <charconv>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +29,7 @@
 #include <rex/string/text.h>
 #include <rex/types.h>
 
-#if REX_PLATFORM_MAC
+#if !REX_PLATFORM_WIN32
 #include <locale.h>
 #endif
 
@@ -131,7 +132,13 @@ inline T ParseInteger(const std::string_view value, bool force_hex) {
   return result;
 }
 
-#if REX_PLATFORM_MAC
+#if !REX_PLATFORM_WIN32
+/**
+ * std::from_chars with std::chars_format::general, for a standard library that has no floating
+ * point std::from_chars, as on macOS before 26. Like std::from_chars it accepts no leading
+ * whitespace, no
+ * '+' and no hex float, reads no global locale, and leaves errno alone.
+ */
 template <typename T>
 inline std::from_chars_result portable_float_from_chars(const char* first, const char* last,
                                                         T& value) {
@@ -142,36 +149,52 @@ inline std::from_chars_result portable_float_from_chars(const char* first, const
     return {first, std::errc::invalid_argument};
   }
 
-  const size_t len = static_cast<size_t>(last - first);
-  char buffer[128];
-  if (len >= sizeof(buffer)) {
-    return {first, std::errc::result_out_of_range};
+  size_t length = static_cast<size_t>(last - first);
+  // strtod reads "0x" as the start of a hex float. The number of std::from_chars ends after the 0.
+  const size_t sign_length = *first == '-' ? 1 : 0;
+  if (length >= sign_length + 2 && first[sign_length] == '0' &&
+      (first[sign_length + 1] == 'x' || first[sign_length + 1] == 'X')) {
+    length = sign_length + 1;
   }
-  std::memcpy(buffer, first, len);
-  buffer[len] = '\0';
 
-  static locale_t c_numeric_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+  // The text needs a terminator. A long one is a long mantissa or a number with text after it.
+  char short_text[128];
+  std::string long_text;
+  const char* text = short_text;
+  if (length < sizeof(short_text)) {
+    std::memcpy(short_text, first, length);
+    short_text[length] = '\0';
+  } else {
+    long_text.assign(first, length);
+    text = long_text.c_str();
+  }
+
+  static const locale_t c_numeric_locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
   if (!c_numeric_locale) {
     return {first, std::errc::invalid_argument};
   }
 
-  char* end = nullptr;
+  const int previous_errno = errno;
   errno = 0;
+  char* end = nullptr;
   T parsed_value;
   if constexpr (std::is_same_v<T, f32>) {
-    parsed_value = strtof_l(buffer, &end, c_numeric_locale);
+    parsed_value = strtof_l(text, &end, c_numeric_locale);
   } else {
-    parsed_value = strtod_l(buffer, &end, c_numeric_locale);
+    parsed_value = strtod_l(text, &end, c_numeric_locale);
   }
-  if (end == buffer) {
+  const int parse_errno = errno;
+  errno = previous_errno;
+  if (end == text) {
     return {first, std::errc::invalid_argument};
   }
-  if (errno == ERANGE) {
-    return {first + (end - buffer), std::errc::result_out_of_range};
+  // strtod also sets ERANGE for a subnormal, which std::from_chars accepts.
+  if (parse_errno == ERANGE && (parsed_value == T{0} || !std::isfinite(parsed_value))) {
+    return {first + (end - text), std::errc::result_out_of_range};
   }
 
   value = parsed_value;
-  return {first + (end - buffer), std::errc()};
+  return {first + (end - text), std::errc()};
 }
 #endif
 
