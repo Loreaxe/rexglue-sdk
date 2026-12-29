@@ -62,7 +62,7 @@ static std::atomic<bool> g_sidecar_renamed{
 
 static bool GoneMeanwhile(const char* path) {
   const std::string from = path;
-  if (!from.ends_with("refii_save.json.tmp") || from.find("refii-pending") != std::string::npos ||
+  if (!from.ends_with("notes.json.tmp") || from.find("refii-pending") != std::string::npos ||
       !g_sidecar_renamed.exchange(false)) {
     return false;
   }
@@ -687,7 +687,7 @@ REX_TEST_CASE("Save safety: a file that goes away while the save is copied", "[x
   // The host's sidecar is written as .tmp and renamed, here between the listing and the copy.
   Console c;
   auto files = Save('a');
-  files["refii_save.json.tmp"] = "{}";
+  files["notes.json.tmp"] = "{}";
   c.Put(files);
   REQUIRE(c.Open());
   g_sidecar_renamed = true;
@@ -695,7 +695,7 @@ REX_TEST_CASE("Save safety: a file that goes away while the save is copied", "[x
   CHECK_FALSE(g_sidecar_renamed);
   c.Close();
   const auto now = ReadFolder(c.Package());
-  CHECK(now.count("refii_save.json") == 1);
+  CHECK(now.count("notes.json") == 1);
   CHECK(now.at("mainsave.bin") == Save('b')["mainsave.bin"]);
 }
 
@@ -704,7 +704,7 @@ REX_TEST_CASE("Save safety: a save does not flush more than it must", "[xam][sav
   // once in the save; the end of the copy. A file the game did not write is not flushed again.
   Console c;
   auto files = Save('a');
-  files["refii_save.json"] = "{}";
+  files["notes.json"] = "{}";
   c.Put(files);
   REQUIRE(c.Open());
   g_fsyncs = 0;
