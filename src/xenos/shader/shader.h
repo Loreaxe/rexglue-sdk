@@ -456,6 +456,19 @@ struct ParsedTextureFetchInstruction {
              attributes.vol_min_filter == xenos::TextureFilter::kLinear));
   }
 
+  /**
+   * Whether the offsets of a 2D fetch may count texels of a mip level other than 0 that the
+   * translator knows, the one the shader sets. The level of an unnormalized fetch is in the size
+   * it divides by.
+   */
+  bool HasOffsetsAtRegisterLOD() const {
+    return opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+           dimension == xenos::FetchOpDimension::k2D && attributes.use_register_lod &&
+           !attributes.use_computed_lod && !attributes.unnormalized_coordinates &&
+           attributes.mip_filter != xenos::TextureFilter::kBaseMap &&
+           (attributes.offset_x != 0.0f || attributes.offset_y != 0.0f);
+  }
+
   /** The filter that getWeights takes for an axis, 0 to 2 for X to Z. */
   xenos::TextureFilter GetWeightFilter(u32 axis) const {
     return axis == 2 ? attributes.vol_mag_filter : attributes.mag_filter;

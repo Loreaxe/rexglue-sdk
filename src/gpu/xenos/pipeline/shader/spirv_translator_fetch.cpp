@@ -926,6 +926,62 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
+    // The size of a texel of the level read, in texels of level 0.
+    spv::Id offset_level_scale = spv::NoResult;
+    if (texture_offsets_at_level_ && instr.HasOffsetsAtRegisterLOD()) {
+      auto load_fetch_constant_field = [&](const fetch::TextureFetchField& field) {
+        const u32 word_index = fetch_constant_word_0_index + field.word;
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(const_int_0_);
+        id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index >> 2)));
+        id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index & 3)));
+        spv::Id word = builder_->createLoad(
+            builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_fetch_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision);
+        if (field.is_signed) {
+          word = builder_->createUnaryOp(spv::Op::OpBitcast, type_int, word);
+        }
+        return builder_->createTriOp(
+            field.is_signed ? spv::Op::OpBitFieldSExtract : spv::Op::OpBitFieldUExtract,
+            field.is_signed ? type_int : type_uint, word, builder_->makeUintConstant(field.offset),
+            builder_->makeUintConstant(field.width));
+      };
+      // The LOD of the sampling below, to the nearest level.
+      spv::Id level = builder_->CreateNoContractionBinOp(
+          spv::Op::OpFMul, type_float,
+          builder_->createUnaryOp(spv::Op::OpConvertSToF, type_float,
+                                  load_fetch_constant_field(fetch::kTextureLODBiasField)),
+          builder_->makeFloatConstant(1.0f / 32.0f));
+      level = builder_->CreateNoContractionBinOp(
+          spv::Op::OpFAdd, type_float, builder_->createLoad(var_main_tfetch_lod_, spv::NoPrecision),
+          level);
+      level = builder_->CreateNoContractionBinOp(
+          spv::Op::OpFAdd, type_float, level,
+          builder_->makeFloatConstant(instr.attributes.lod_bias + 0.5f));
+      level = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                                               level);
+      level = builder_->CreateBinBuiltinCall(
+          type_float, ext_inst_glsl_std_450_, GLSLstd450NMin, level,
+          builder_->createUnaryOp(spv::Op::OpConvertUToF, type_float,
+                                  load_fetch_constant_field(fetch::kTextureMipLimitFields[1])));
+      level = builder_->CreateBinBuiltinCall(
+          type_float, ext_inst_glsl_std_450_, GLSLstd450NMax, level,
+          builder_->createUnaryOp(spv::Op::OpConvertUToF, type_float,
+                                  load_fetch_constant_field(fetch::kTextureMipLimitFields[0])));
+      if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+        level = builder_->createTriOp(
+            spv::Op::OpSelect, type_float,
+            builder_->createBinOp(spv::Op::OpIEqual, type_bool,
+                                  load_fetch_constant_field(fetch::kTextureFilterFields[2]),
+                                  builder_->makeUintConstant(
+                                      static_cast<unsigned int>(xenos::TextureFilter::kBaseMap))),
+            const_float_0, level);
+      }
+      offset_level_scale = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                            GLSLstd450Exp2, level);
+    }
+
     {
       CubeFace cube_face = {};
       for (u32 i = 0; i <= static_cast<u32>(instr.dimension != xenos::FetchOpDimension::k1D); ++i) {
@@ -933,6 +989,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         spv::Id component_offset = offset_values[i] != 0.0f
                                        ? builder_->makeFloatConstant(offset_values[i])
                                        : spv::NoResult;
+        if (component_offset != spv::NoResult && offset_level_scale != spv::NoResult) {
+          component_offset = builder_->CreateNoContractionBinOp(
+              spv::Op::OpFMul, type_float, component_offset, offset_level_scale);
+        }
         if (component_offset != spv::NoResult && texture_resolution_scaled != spv::NoResult &&
             (revert_resolution_scale_axes & (UINT32_C(1) << i))) {
           spv::Id component_offset_resolution_scaled =

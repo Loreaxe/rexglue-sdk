@@ -2938,6 +2938,62 @@ REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with
   CHECK(ConstantProducts(SPIRVValueGraph(unscaled), kOffset, 0.5f).empty());
 }
 
+namespace {
+
+/** The fields that decide whether the offsets of a fetch are at the level it reads. */
+struct LevelFetch {
+  bool register_lod = true;
+  bool unnormalized = false;
+  rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  bool offsets_at_level = true;
+};
+
+/** Counts the products of an OffsetX of 0.5 and a power of 2 in a tfetch2D. */
+size_t CountOffsetsAtLevel(const LevelFetch& level) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] |= u32{level.unnormalized} << 25;
+  // Bit 28 is UseComputedLOD and bit 29 UseRegisterLOD.
+  fetch.words[1] = (fetch.words[1] & ~((u32{0b11} << 16) | (u32{0b11} << 28))) |
+                   (std::to_underlying(level.mip_filter) << 16) |
+                   (u32{1} << (level.register_lod ? 29 : 28));
+  fetch.words[2] |= u32{1} << 16;
+  rex::test::SPIRVTranslateOptions options;
+  options.texture_offsets_at_level = level.offsets_at_level;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      detail::AssembleExecs(
+          {fetch,
+           detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}),
+      options);
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> powers =
+      graph.Results(spv::Op::OpExtInst, [](const u32* op) { return op[4] == GLSLstd450Exp2; });
+  return graph
+      .Results(spv::Op::OpFMul,
+               [&](const u32* op) {
+                 return graph.ConstantBits(op[3]) == std::bit_cast<u32>(0.5f) &&
+                        powers.contains(op[4]);
+               })
+      .size();
+}
+
+}  // namespace
+
+REX_TEST_CASE("Fetch offsets count texels of the level that the shader sets", "[gpu]") {
+  using rex::xenos::TextureFilter;
+  XenosOwner settings;
+  CHECK(settings.texture_offsets_at_level.Get());
+  CHECK(CountOffsetsAtLevel({}) == 1);
+  CHECK(CountOffsetsAtLevel({.mip_filter = TextureFilter::kPoint}) == 1);
+  CHECK(CountOffsetsAtLevel({.offsets_at_level = false}) == 0);
+  // The host picks the level.
+  CHECK(CountOffsetsAtLevel({.register_lod = false}) == 0);
+  // Only level 0 is read.
+  CHECK(CountOffsetsAtLevel({.mip_filter = TextureFilter::kBaseMap}) == 0);
+  // The coordinates are divided by the size of the locked level.
+  CHECK(CountOffsetsAtLevel({.unnormalized = true}) == 0);
+}
+
 REX_TEST_CASE("getWeights of resolution scaled textures is between host texels with the setting",
               "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;

@@ -167,6 +167,8 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
+  options.texture_offsets_at_level =
+      command_processor_.GetXenosSettings().texture_offsets_at_level.Get();
   options.vertex_math = ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get());
   options.texture_fetch =
       ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get());

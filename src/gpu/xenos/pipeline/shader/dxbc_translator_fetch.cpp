@@ -879,6 +879,40 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                 signs_uint_src);
     }
 
+    // The offsets in texels of level 0 for a fetch that reads the level the shader sets.
+    dxbc::Src level_offsets_src(offsets_src);
+    u32 level_offsets_temp = UINT32_MAX;
+    if (options_.texture_offsets_at_level && instr.HasOffsetsAtRegisterLOD()) {
+      level_offsets_temp = PushSystemTemp();
+      const dxbc::Dest level_dest(dxbc::Dest::R(level_offsets_temp, 0b1000));
+      const dxbc::Src level_src(dxbc::Src::R(level_offsets_temp, dxbc::Src::kWWWW));
+      TextureFetchLOD(instr, level_dest, level_src);
+      a_.OpAdd(level_dest, level_src, dxbc::Src::LF(0.5f));
+      a_.OpRoundNI(level_dest, level_src);
+      a_.OpUBFE(dxbc::Dest::R(level_offsets_temp, 0b0011),
+                dxbc::Src::LU(fetch::kTextureMipLimitFields[0].width,
+                              fetch::kTextureMipLimitFields[1].width, 0, 0),
+                dxbc::Src::LU(fetch::kTextureMipLimitFields[0].offset,
+                              fetch::kTextureMipLimitFields[1].offset, 0, 0),
+                RequestTextureFetchConstantWord(tfetch_index, 4));
+      a_.OpUToF(dxbc::Dest::R(level_offsets_temp, 0b0011), dxbc::Src::R(level_offsets_temp));
+      a_.OpMin(level_dest, level_src, dxbc::Src::R(level_offsets_temp, dxbc::Src::kYYYY));
+      a_.OpMax(level_dest, level_src, dxbc::Src::R(level_offsets_temp, dxbc::Src::kXXXX));
+      if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+        const dxbc::Dest filter_dest(dxbc::Dest::R(level_offsets_temp, 0b0100));
+        const dxbc::Src filter_src(dxbc::Src::R(level_offsets_temp, dxbc::Src::kZZZZ));
+        a_.OpUBFE(filter_dest, dxbc::Src::LU(fetch::kTextureFilterFields[2].width),
+                  dxbc::Src::LU(fetch::kTextureFilterFields[2].offset),
+                  RequestTextureFetchConstantWord(tfetch_index, 3));
+        a_.OpIEq(filter_dest, filter_src,
+                 dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kBaseMap)));
+        a_.OpMovC(level_dest, filter_src, dxbc::Src::LF(0.0f), level_src);
+      }
+      a_.OpExp(level_dest, level_src);
+      a_.OpMul(dxbc::Dest::R(level_offsets_temp, 0b0011), offsets_src, level_src);
+      level_offsets_src = dxbc::Src::R(level_offsets_temp);
+    }
+
     // What coordinates are multiplied by to be in texels.
     const u32 unnormalized_scale_temp =
         instr.attributes.unnormalized_coordinates ? PushSystemTemp() : UINT32_MAX;
@@ -978,7 +1012,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         REX_ASSERT((size_needed_components & normalized_components_with_offsets) ==
                    normalized_components_with_offsets);
         a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, normalized_components_with_offsets),
-                 offsets_src, dxbc::Src::R(size_and_is_3d_temp));
+                 level_offsets_src, dxbc::Src::R(size_and_is_3d_temp));
         if (normalized_components_with_scaled_offsets) {
           a_.OpAnd(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
                    LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
@@ -1654,6 +1688,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
     PopSystemTemp();
     if (unnormalized_scale_temp != UINT32_MAX) {
+      PopSystemTemp();
+    }
+    if (level_offsets_temp != UINT32_MAX) {
       PopSystemTemp();
     }
 

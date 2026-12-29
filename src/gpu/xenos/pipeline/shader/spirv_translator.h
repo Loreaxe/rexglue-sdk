@@ -528,6 +528,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
+
+  /**
+   * Fetches with offsets and a LOD the shader sets count the offsets in texels of the level they
+   * read, not of level 0. On by default.
+   */
+  void SetTextureOffsetsAtLevel(bool enabled) { texture_offsets_at_level_ = enabled; }
+  bool IsTextureOffsetsAtLevel() const { return texture_offsets_at_level_; }
   /**
    * With kExact, vertex shaders compute sums, products and compare operands as the console does,
    * else as pixel shaders do. kFast by default.
@@ -1594,6 +1601,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_registers_;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
+  /** Set by SetTextureOffsetsAtLevel. */
+  bool texture_offsets_at_level_ = true;
   /** Set by SetVertexMath. */
   MathAccuracy vertex_math_ = MathAccuracy::kFast;
   /** Set by SetTextureFetch. */

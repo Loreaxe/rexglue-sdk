@@ -255,6 +255,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.draw_resolution_scaled_texture_offsets` | `bool` | `true` | requires restart | With draw resolution scaling, fetches of a texture loaded from resolution scaled resolves take their instruction offsets (`OffsetX`, `OffsetY`) in host texels, so a blur or shadow filter kernel samples neighboring host texels, and `getWeights` returns the weights between host texels, which matches those offsets in the manual bilinear filters of the XDK's shadow map samples. Off, both are in guest texels. Both drivers; formerly `gpu.d3d12.draw_resolution_scaled_texture_offsets`. |
+| `gpu.xenos.texture_offsets_at_level` | `bool` | `true` | requires restart | Fetches of a 2D texture whose LOD the shader sets take their instruction offsets (`OffsetX`, `OffsetY`) in texels of the mip level they read, as the console does. Off, the offsets are in texels of level 0, and at a lower level several offsets can read the same texel. Both drivers. |
 
 ### gpu.vulkan
 

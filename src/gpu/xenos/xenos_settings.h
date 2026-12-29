@@ -122,6 +122,10 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
               "resolution scaled textures in host texels instead of guest texels",
               kRequiresRestart);
+  REX_SETTING(bool, texture_offsets_at_level, true,
+              "Count the offsets of a texture fetch whose LOD the shader sets in texels of the mip "
+              "level it reads, as the console does, instead of texels of level 0",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

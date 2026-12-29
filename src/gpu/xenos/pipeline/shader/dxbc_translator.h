@@ -55,6 +55,7 @@ struct DXBCOptions {
   bool use_switch = true;
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
+  bool texture_offsets_at_level = true;
   MathAccuracy vertex_math = MathAccuracy::kFast;
   /**
    * A tfetch on a fetch constant that a getWeights of the shader reads keeps the coordinate cut

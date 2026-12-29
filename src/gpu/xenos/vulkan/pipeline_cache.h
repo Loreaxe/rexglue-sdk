@@ -351,6 +351,7 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool scaled_texture_offsets_;
+  bool texture_offsets_at_level_;
   MathAccuracy vertex_math_;
   MathAccuracy texture_fetch_;
 

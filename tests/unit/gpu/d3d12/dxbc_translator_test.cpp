@@ -502,3 +502,30 @@ REX_TEST_CASE("DXBC fast texture fetches keep the cut on constants that getWeigh
   CHECK(cuts(1, rex::gpu::MathAccuracy::kFast) == none_shared + 1);
   CHECK(cuts(0, rex::gpu::MathAccuracy::kExact) == none_shared + 2);
 }
+
+REX_TEST_CASE("DXBC fetch offsets count texels of the level that the shader sets", "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  XenosOwner settings;
+  const auto count_powers = [&](bool register_lod, bool offset, bool offsets_at_level) {
+    detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+    // Bit 28 is UseComputedLOD and bit 29 UseRegisterLOD.
+    fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 28)) | (u32{1} << (register_lod ? 29 : 28));
+    fetch.words[2] |= u32{offset} << 16;
+    const std::vector<u32> ucode = detail::AssembleExecs(
+        {fetch,
+         detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+    rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kPixel, false, settings);
+    rex::gpu::DXBCOptions options = rex::test::ConsoleDXBCOptions();
+    options.texture_offsets_at_level = offsets_at_level;
+    prepared.Translator().SetOptions(options);
+    REQUIRE(prepared.Translate());
+    REQUIRE(prepared.IsValid());
+    const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
+    REQUIRE(stats.found);
+    REQUIRE(stats.walked_dwords == stats.length_dwords);
+    return rex::test::CountOpcode(stats, rex::gpu::dxbc::Opcode::kExp);
+  };
+  CHECK(count_powers(true, true, true) == count_powers(true, true, false) + 1);
+  CHECK(count_powers(true, false, true) == count_powers(true, false, false));
+  CHECK(count_powers(false, true, true) == count_powers(false, true, false));
+}

@@ -46,6 +46,8 @@ struct SPIRVTranslateOptions {
   rex::u32 draw_resolution_scale = 1;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
   bool scaled_texture_offsets = true;
+  /** Texture offsets in texels of the level that a fetch with a register LOD reads. */
+  bool texture_offsets_at_level = true;
   /** The console's results by default, which the tests expect. */
   rex::gpu::MathAccuracy vertex_math = rex::gpu::MathAccuracy::kExact;
   rex::gpu::MathAccuracy texture_fetch = rex::gpu::MathAccuracy::kExact;
@@ -66,6 +68,7 @@ class PreparedSPIRV {
                     options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
     translator_.SetScaledTextureOffsets(options.scaled_texture_offsets);
+    translator_.SetTextureOffsetsAtLevel(options.texture_offsets_at_level);
     SetMathAccuracy(translator_, options);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
@@ -100,6 +103,7 @@ class PreparedSPIRV {
         MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
         options.draw_resolution_scale, options.draw_resolution_scale);
     translator->SetScaledTextureOffsets(options.scaled_texture_offsets);
+    translator->SetTextureOffsetsAtLevel(options.texture_offsets_at_level);
     SetMathAccuracy(*translator, options);
     return translator;
   }
