@@ -10,6 +10,8 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <concepts>
 #include <limits>
 
 #include <rex/math.h>
@@ -128,4 +130,76 @@ REX_TEST_CASE("RoundUpNonZero turns 0 into 1 multiple", "[base][math]") {
   CHECK(rex::RoundUpNonZero(1u, 16u) == 16u);
   CHECK(rex::RoundUpNonZero(48u, 16u) == 48u);
   CHECK(rex::RoundUpNonZero(10u, 3u) == 12u);
+}
+
+namespace {
+
+/** Every pair of 8 bit values against the same sum and difference in 32 bits. */
+template <std::integral T>
+void CheckSaturationOfAllPairs() {
+  constexpr i32 kLowest = std::numeric_limits<T>::min();
+  constexpr i32 kHighest = std::numeric_limits<T>::max();
+  i32 wrong_sums = 0;
+  i32 wrong_differences = 0;
+  for (i32 a = kLowest; a <= kHighest; ++a) {
+    for (i32 b = kLowest; b <= kHighest; ++b) {
+      const i32 sum = std::clamp(a + b, kLowest, kHighest);
+      const i32 difference = std::clamp(a - b, kLowest, kHighest);
+      wrong_sums += rex::SatAdd(static_cast<T>(a), static_cast<T>(b)) != sum;
+      wrong_differences += rex::SatSub(static_cast<T>(a), static_cast<T>(b)) != difference;
+    }
+  }
+  CHECK(wrong_sums == 0);
+  CHECK(wrong_differences == 0);
+}
+
+/** The sums and differences at and one past both limits of T. */
+template <std::integral T>
+void CheckSaturationAtLimits() {
+  constexpr T kLowest = std::numeric_limits<T>::min();
+  constexpr T kHighest = std::numeric_limits<T>::max();
+  constexpr T kOne{1};
+  CHECK(rex::SatAdd(kHighest, T{0}) == kHighest);
+  CHECK(rex::SatAdd(kHighest, kOne) == kHighest);
+  CHECK(rex::SatAdd(kOne, kHighest) == kHighest);
+  CHECK(rex::SatAdd(kHighest, kHighest) == kHighest);
+  CHECK(rex::SatAdd(static_cast<T>(kHighest - 1), kOne) == kHighest);
+  CHECK(rex::SatAdd(kLowest, kOne) == static_cast<T>(kLowest + 1));
+  CHECK(rex::SatSub(kLowest, T{0}) == kLowest);
+  CHECK(rex::SatSub(kLowest, kOne) == kLowest);
+  CHECK(rex::SatSub(kLowest, kHighest) == kLowest);
+  CHECK(rex::SatSub(static_cast<T>(kLowest + 1), kOne) == kLowest);
+  CHECK(rex::SatSub(kHighest, kOne) == static_cast<T>(kHighest - 1));
+  CHECK(rex::SatSub(kHighest, kHighest) == T{0});
+  if constexpr (std::signed_integral<T>) {
+    constexpr T kMinusOne{-1};
+    CHECK(rex::SatAdd(kLowest, kMinusOne) == kLowest);
+    CHECK(rex::SatAdd(kLowest, kLowest) == kLowest);
+    CHECK(rex::SatAdd(kLowest, kHighest) == kMinusOne);
+    CHECK(rex::SatSub(kHighest, kMinusOne) == kHighest);
+    CHECK(rex::SatSub(T{0}, kLowest) == kHighest);
+    CHECK(rex::SatSub(kMinusOne, kLowest) == kHighest);
+  }
+}
+
+static_assert(rex::SatAdd(u32{0xFFFFFFFF}, u32{2}) == 0xFFFFFFFF);
+static_assert(rex::SatSub(u32{1}, u32{2}) == 0);
+static_assert(rex::SatAdd(i32{0x7FFFFFFF}, i32{1}) == 0x7FFFFFFF);
+static_assert(rex::SatSub(std::numeric_limits<i32>::min(), i32{1}) ==
+              std::numeric_limits<i32>::min());
+
+}  // namespace
+
+REX_TEST_CASE("SatAdd and SatSub clamp every pair of 8 bit values", "[base][math]") {
+  CheckSaturationOfAllPairs<u8>();
+  CheckSaturationOfAllPairs<i8>();
+}
+
+REX_TEST_CASE("SatAdd and SatSub stop at the limits of every width", "[base][math]") {
+  CheckSaturationAtLimits<u16>();
+  CheckSaturationAtLimits<i16>();
+  CheckSaturationAtLimits<u32>();
+  CheckSaturationAtLimits<i32>();
+  CheckSaturationAtLimits<u64>();
+  CheckSaturationAtLimits<i64>();
 }

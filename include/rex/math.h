@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -160,44 +161,34 @@ constexpr u64 mul_div(u64 value, u64 numerator, u64 denominator) {
 }
 
 /**
- * Saturating addition, from https://locklessinc.com/articles/sat_arithmetic/
+ * Adds two integers and stops at the limits of T.
  *
  * @return a + b clamped to the range of T.
  */
-template <typename T>
-inline T SatAdd(T a, T b) {
-  using TU = std::make_unsigned<T>::type;
-  TU result = static_cast<TU>(a) + static_cast<TU>(b);
-  if (std::is_unsigned<T>::value) {
-    result |= static_cast<TU>(-static_cast<std::make_signed<T>::type>(result < static_cast<TU>(a)));
-  } else {
-    TU overflowed = (static_cast<TU>(a) >> (sizeof(T) * 8 - 1)) + std::numeric_limits<T>::max();
-    if (static_cast<T>((overflowed ^ static_cast<TU>(b)) | ~(static_cast<TU>(b) ^ result)) >= 0) {
-      result = overflowed;
-    }
+template <std::integral T>
+constexpr T SatAdd(T a, T b) {
+  T sum{};
+  if (!__builtin_add_overflow(a, b, &sum)) {
+    return sum;
   }
-  return static_cast<T>(result);
+  // Only two addends of the same sign overflow, so one of them tells the direction.
+  return a < T{0} ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
 }
 
 /**
- * Saturating subtraction, from https://locklessinc.com/articles/sat_arithmetic/
+ * Subtracts two integers and stops at the limits of T.
  *
  * @return a - b clamped to the range of T.
  */
-template <typename T>
-inline T SatSub(T a, T b) {
-  using TU = std::make_unsigned<T>::type;
-  TU result = static_cast<TU>(a) - static_cast<TU>(b);
-  if (std::is_unsigned<T>::value) {
-    result &=
-        static_cast<TU>(-static_cast<std::make_signed<T>::type>(result <= static_cast<TU>(a)));
-  } else {
-    TU overflowed = (static_cast<TU>(a) >> (sizeof(T) * 8 - 1)) + std::numeric_limits<T>::max();
-    if (static_cast<T>((overflowed ^ static_cast<TU>(b)) & (overflowed ^ result)) < 0) {
-      result = overflowed;
-    }
+template <std::integral T>
+constexpr T SatSub(T a, T b) {
+  T difference{};
+  if (!__builtin_sub_overflow(a, b, &difference)) {
+    return difference;
   }
-  return static_cast<T>(result);
+  // An unsigned difference only leaves the range below 0.
+  return std::unsigned_integral<T> || a < T{0} ? std::numeric_limits<T>::min()
+                                               : std::numeric_limits<T>::max();
 }
 
 /** A two component size or offset in pixels. */
