@@ -36,17 +36,15 @@
 
 namespace rex::ppc {
 
-/** Returns a tuple of the argument types of a function pointer. */
-template <typename R, typename... T>
-constexpr std::tuple<T...> FunctionArgs(R (*)(T...)) noexcept {
-  return std::tuple<T...>();
+/** Returns a default constructed tuple of the parameter types of a function pointer. */
+template <typename R, typename... Params>
+constexpr auto FunctionArgs(R (*)(Params...)) noexcept {
+  return std::tuple<Params...>{};
 }
 
-template <auto V>
-static constexpr decltype(V) constant_v = V;
-
+/** True for the 32 and 64 bit floating point types, which travel in float registers. */
 template <typename T>
-static constexpr bool is_float_v = std::is_same_v<T, f32> || std::is_same_v<T, f64>;
+inline constexpr bool is_float_v = std::disjunction_v<std::is_same<T, f32>, std::is_same<T, f64>>;
 
 template <typename T>
 concept BigEndianType = is_be_type_v<T>;
@@ -108,11 +106,6 @@ constexpr bool IsRightJustified(size_t size) {
 template <typename T>
 concept PlainType = !std::is_pointer_v<T> && !BigEndianType<T> && !MappedPtrType<T> &&
                     !VectorType<T> && !ByValueType<T>;
-
-template <auto Func>
-struct ArgCountT {
-  static constexpr size_t value = std::tuple_size_v<decltype(FunctionArgs(Func))>;
-};
 
 /**
  * Where one argument travels. The argument image is an array of 8 byte slots, the first 8 of them
@@ -583,34 +576,34 @@ struct ArgPlaceT {
   static constexpr ArgPlace value = PlaceFunctionArgs<Func>()[I];
 };
 
-/** Ends the recursion over the arguments read into host values. */
-template <auto Func, int I = 0, typename... TArgs>
-  requires(I >= sizeof...(TArgs))
+/**
+ * Reads the arguments of a native function from the guest registers and stack.
+ *
+ * @tparam Func The native function, whose signature gives the places.
+ * @param tpl Receives one value per parameter.
+ */
+template <auto Func, typename... TArgs>
 void TranslateArgsToHost([[maybe_unused]] PPCContext& ctx, [[maybe_unused]] u8* base,
-                         [[maybe_unused]] std::tuple<TArgs...>&) noexcept {}
-
-/** Reads argument I and every later one from the register file into a tuple. */
-template <auto Func, int I = 0, typename... TArgs>
-  requires(I < sizeof...(TArgs))
-void TranslateArgsToHost(PPCContext& ctx, u8* base, std::tuple<TArgs...>& tpl) noexcept {
-  using T = std::tuple_element_t<I, std::remove_reference_t<decltype(tpl)>>;
-  std::get<I>(tpl) = ArgTranslator::GetValue<T>(ctx, base, ArgPlaceT<Func, I>::value);
-  TranslateArgsToHost<Func, I + 1>(ctx, base, tpl);
+                         [[maybe_unused]] std::tuple<TArgs...>& tpl) noexcept {
+  static constexpr auto kPlaces = PlaceFunctionArgs<Func>();
+  static_assert(kPlaces.size() == sizeof...(TArgs), "The tuple needs one element per parameter");
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    ((std::get<I>(tpl) = ArgTranslator::GetValue<TArgs>(ctx, base, kPlaces[I])), ...);
+  }(std::index_sequence_for<TArgs...>{});
 }
 
-/** Ends the recursion over the arguments written as guest values. */
-template <int I = 0, typename... TArgs>
-  requires(I >= sizeof...(TArgs))
+/**
+ * Writes the elements of a tuple to the guest registers and stack as the arguments of a call.
+ *
+ * @param ctx The register file, r1 at the frame the callee is entered with.
+ */
+template <typename... TArgs>
 void TranslateArgsToGuest([[maybe_unused]] PPCContext& ctx, [[maybe_unused]] u8* base,
-                          [[maybe_unused]] std::tuple<TArgs...>&) noexcept {}
-
-/** Writes argument I and every later one from a tuple into the register file and stack image. */
-template <int I = 0, typename... TArgs>
-  requires(I < sizeof...(TArgs))
-void TranslateArgsToGuest(PPCContext& ctx, u8* base, std::tuple<TArgs...>& tpl) noexcept {
-  using T = std::tuple_element_t<I, std::remove_reference_t<decltype(tpl)>>;
-  ArgTranslator::SetValue<T>(ctx, base, PlaceArgs<TArgs...>()[I], std::get<I>(tpl));
-  TranslateArgsToGuest<I + 1>(ctx, base, tpl);
+                          [[maybe_unused]] const std::tuple<TArgs...>& tpl) noexcept {
+  static constexpr auto kPlaces = PlaceArgs<TArgs...>();
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    (ArgTranslator::SetValue<TArgs>(ctx, base, kPlaces[I], std::get<I>(tpl)), ...);
+  }(std::index_sequence_for<TArgs...>{});
 }
 
 /** Writes a structure to guest memory in guest layout, a vector byte reversed. */
@@ -673,15 +666,14 @@ T LoadByValue(u8* base, u32 address) {
 }
 
 /**
- * Writes the result of a native C++ function to the registers a guest caller reads.
+ * Puts the return value of a native function where its guest caller expects it.
  *
- * @param hidden_pointer The result pointer the caller passed in r3, used by a hidden return.
+ * @param hidden_pointer The guest address a hidden return is stored at, unused by other types.
  */
 template <typename RetT>
-void StoreHostResult(PPCContext& ctx, u8* base, u32 hidden_pointer, const RetT& value) {
-  if constexpr (std::is_pointer<RetT>()) {
-    ctx.r3.u64 = rex::memory::HostPtrToGuest(base, reinterpret_cast<const void*>(value));
-  } else if constexpr (is_float_v<RetT>) {
+void StoreHostResult(PPCContext& ctx, [[maybe_unused]] u8* base,
+                     [[maybe_unused]] u32 hidden_pointer, const RetT& value) {
+  if constexpr (FloatType<RetT>) {
     ctx.f1.f64 = value;
   } else if constexpr (VectorType<RetT>) {
     ctx.v1 = value;
@@ -691,43 +683,57 @@ void StoreHostResult(PPCContext& ctx, u8* base, u32 hidden_pointer, const RetT& 
   } else if constexpr (ByValueType<RetT>) {
     ctx.r3.u64 = ByValueToWord(value);
   } else {
-    ctx.r3.u64 = static_cast<u64>(value);
+    ctx.r3.u64 = detail::ToRegister(base, value);
   }
 }
 
+namespace detail {
+
+/** Throws ThreadStop when the thread that owns the register file was asked to stop. */
+inline void ThrowIfStopRequested(const PPCContext& ctx) {
+  const std::atomic<bool>* flag = ctx.stop_requested;
+  if (flag != nullptr && flag->load(std::memory_order_acquire)) {
+    throw rex::ThreadStop{};
+  }
+}
+
+}  // namespace detail
+
 /**
- * Calls a native function with arguments read from the register file.
+ * Runs a native function as a recompiled one, with its arguments and result in the register file.
  *
- * @tparam StopAtEntry False to skip the stop check before the call, for a release that must
- *         finish.
+ * Never inlined. The native function can reach the same register file through the thread state, so
+ * a caller must not keep register values it read before the call.
+ *
+ * @tparam Func The native function.
+ * @tparam StopAtEntry Whether a stop request keeps the function from running. A request throws
+ *         after the function in both cases.
  */
 template <auto Func, bool StopAtEntry = true>
 __attribute__((noinline)) void GuestToHostThunk(PPCContext& ctx, u8* base) {
-  using RetT = decltype(std::apply(Func, FunctionArgs(Func)));
-
   detail::CheckHookContext(ctx, __PRETTY_FUNCTION__);
-  if (StopAtEntry && ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) {
-    throw rex::ThreadStop{};
+  if constexpr (StopAtEntry) {
+    detail::ThrowIfStopRequested(ctx);
   }
 #if !REX_PLATFORM_WIN32
   const rex::platform::HostCallDepth host_call_depth;
 #endif
+
+  // The function may change r3, so the address of a hidden return is taken first.
   const u32 hidden_pointer = ctx.r3.u32;
   auto args = FunctionArgs(Func);
   TranslateArgsToHost<Func>(ctx, base, args);
 
-  if constexpr (std::is_same_v<RetT, void>) {
+  using Result = decltype(std::apply(Func, args));
+  if constexpr (std::is_void_v<Result>) {
     std::apply(Func, args);
   } else {
-    auto v = std::apply(Func, args);
-
+    const Result result = std::apply(Func, args);
+    // Keeps the writes of the function to the register file ahead of the result.
     asm volatile("" ::: "memory");
-
-    StoreHostResult(ctx, base, hidden_pointer, v);
+    StoreHostResult(ctx, base, hidden_pointer, result);
   }
-  if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) {
-    throw rex::ThreadStop{};
-  }
+  detail::ThrowIfStopRequested(ctx);
 }
 
 /** Bytes under r1 a leaf guest function may use without moving r1. */
@@ -823,9 +829,9 @@ constexpr u32 HiddenReturnBytes() {
 }
 
 /**
- * Reads the result a guest function left in its result registers.
+ * Converts the result registers of a guest function to a native return value.
  *
- * @param result_storage The guest address of the hidden return storage, used by a hidden return.
+ * @param result_storage The guest address of the hidden return storage, unused by other types.
  */
 template <typename R>
 R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister& r3,
@@ -833,9 +839,7 @@ R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister&
                   [[maybe_unused]] u32 result_storage) {
   if constexpr (std::is_void_v<R>) {
     return;
-  } else if constexpr (std::is_pointer_v<R>) {
-    return r3.u32 ? rex::memory::GuestPtr<R>(base, r3.u32) : nullptr;
-  } else if constexpr (is_float_v<R>) {
+  } else if constexpr (FloatType<R>) {
     return static_cast<R>(f1.f64);
   } else if constexpr (VectorType<R>) {
     return v1;
@@ -843,6 +847,10 @@ R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister&
     return LoadByValue<R>(base, result_storage);
   } else if constexpr (ByValueType<R>) {
     return ByValueFromWord<R>(r3.u64);
+  } else if constexpr (std::is_pointer_v<R>) {
+    return ArgTranslator::GetPointerValue<R>(r3.u64, base);
+  } else if constexpr (MappedPtrType<R>) {
+    return ArgTranslator::GetMappedPointerValue<R>(r3.u64, base);
   } else {
     return static_cast<R>(r3.u64);
   }
