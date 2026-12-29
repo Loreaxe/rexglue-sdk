@@ -108,14 +108,15 @@ target_include_directories(
 # Suppress warnings in third-party C code
 target_compile_options(mspack PRIVATE -w)
 
-# ExCrypt - XeCrypt compatible primitives (git submodule, built from the sources it ships)
+# ExCrypt - XeCrypt compatible primitives (git submodule, built from the sources it ships). The
+# overlay replaces excrypt_bn_mod.cpp, which follows a forum post without a license.
 set(EXCRYPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/excrypt/src")
 add_library(
   excrypt STATIC
   ${EXCRYPT_DIR}/excrypt_aes.c
   ${EXCRYPT_DIR}/excrypt_bn.c
   ${EXCRYPT_DIR}/excrypt_bn_key.cpp
-  ${EXCRYPT_DIR}/excrypt_bn_mod.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/excrypt-overlay/excrypt_bn_mod.cpp
   ${EXCRYPT_DIR}/excrypt_bn_pkcs1.cpp
   ${EXCRYPT_DIR}/excrypt_bn_sig.c
   ${EXCRYPT_DIR}/excrypt_des.c
@@ -133,8 +134,8 @@ target_include_directories(
   excrypt PUBLIC $<BUILD_INTERFACE:${EXCRYPT_DIR}> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 set_source_files_properties(
-  ${EXCRYPT_DIR}/excrypt_bn_key.cpp ${EXCRYPT_DIR}/excrypt_bn_mod.cpp
-  ${EXCRYPT_DIR}/excrypt_bn_pkcs1.cpp ${EXCRYPT_DIR}/excrypt_mem.cpp
+  ${EXCRYPT_DIR}/excrypt_bn_key.cpp ${EXCRYPT_DIR}/excrypt_bn_pkcs1.cpp
+  ${EXCRYPT_DIR}/excrypt_mem.cpp
   PROPERTIES COMPILE_OPTIONS "-include;cstring;-include;algorithm"
 )
 set_source_files_properties(

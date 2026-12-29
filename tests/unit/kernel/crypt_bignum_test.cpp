@@ -13,11 +13,14 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "excrypt.h"
 #include "kernel_fixture.h"
 
 using rex::test::Caller;
@@ -590,4 +593,132 @@ REX_TEST_CASE("The quadword compare lets a higher quadword outweigh every lower 
     CHECK(static_cast<i32>(c.Kernel("XeCryptBnQwNeCompare",
                                     {CopyToGuest(c, large), CopyToGuest(c, small), 2})) == 1);
   });
+}
+
+namespace {
+
+using Words = std::vector<u64>;
+
+bool IsBelow(const Words& a, const Words& b) {
+  return std::lexicographical_compare(a.rbegin(), a.rend(), b.rbegin(), b.rend());
+}
+
+/** Adds b to a and takes the modulus off once when the sum reaches it. Both are below it. */
+void AddModulo(Words& a, const Words& b, const Words& modulus) {
+  bool carry = false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const u64 partial = a[i] + b[i];
+    const u64 sum = partial + (carry ? 1 : 0);
+    carry = partial < a[i] || sum < partial;
+    a[i] = sum;
+  }
+  if (carry || !IsBelow(a, modulus)) {
+    bool borrow = false;
+    for (size_t i = 0; i < a.size(); ++i) {
+      const u64 partial = a[i] - modulus[i];
+      const u64 difference = partial - (borrow ? 1 : 0);
+      borrow = partial > a[i] || difference > partial;
+      a[i] = difference;
+    }
+  }
+}
+
+/** a * b modulo the modulus, one bit of b at a time from the top. */
+Words SlowMultiply(const Words& a, const Words& b, const Words& modulus) {
+  Words result(modulus.size(), 0);
+  for (size_t bit = b.size() * 64; bit-- > 0;) {
+    AddModulo(result, Words(result), modulus);
+    if ((b[bit / 64] >> (bit % 64)) & 1) {
+      AddModulo(result, a, modulus);
+    }
+  }
+  return result;
+}
+
+/** value * 2^(64 * size) modulo the modulus, by doubling. */
+Words SlowTimesRadix(Words value, const Words& modulus) {
+  for (size_t bit = 0; bit < modulus.size() * 64; ++bit) {
+    AddModulo(value, Words(value), modulus);
+  }
+  return value;
+}
+
+/** C = A * B / R modulo N is the one number below N with C * R = A * B modulo N. */
+void CheckAgainstSlowReference(const Words& a, const Words& b, const Words& modulus) {
+  const u32 size = static_cast<u32>(modulus.size());
+  const u64 inverse = ExCryptBnQwNeModInv(modulus[0]);
+  // The word past the end shows a write that is too long.
+  Words product(modulus.size() + 1, 0xA5A5A5A5A5A5A5A5);
+  ExCryptBnQwNeModMul(a.data(), b.data(), product.data(), inverse, modulus.data(), size);
+  CHECK(product.back() == 0xA5A5A5A5A5A5A5A5);
+  product.pop_back();
+  CHECK(IsBelow(product, modulus));
+  CHECK(SlowTimesRadix(product, modulus) == SlowMultiply(a, b, modulus));
+
+  Words in_place = a;
+  ExCryptBnQwNeModMul(in_place.data(), b.data(), in_place.data(), inverse, modulus.data(), size);
+  CHECK(in_place == product);
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "The word inverse is right for all odd 16 bit words, their negatives and random words",
+    "[kernel][crypt][bignum]") {
+  u32 wrong = 0;
+  for (u64 low = 1; low < 0x10000; low += 2) {
+    wrong += low * ExCryptBnQwNeModInv(low) != 1;
+    wrong += (0 - low) * ExCryptBnQwNeModInv(0 - low) != 1;
+  }
+  std::mt19937_64 random(0x5EED);
+  for (u32 i = 0; i < 10000; ++i) {
+    const u64 word = random() | 1;
+    wrong += word * ExCryptBnQwNeModInv(word) != 1;
+  }
+  CHECK(wrong == 0);
+}
+
+REX_TEST_CASE("Montgomery multiplication matches a bit by bit reference",
+              "[kernel][crypt][bignum]") {
+  std::mt19937_64 random(0xB16B00);
+  for (const size_t size : {1uz, 2uz, 3uz, 4uz, 16uz, 32uz}) {
+    INFO("size " << size);
+    std::vector<Words> moduli;
+    moduli.emplace_back(size, ~u64{0});  // the largest, where sums carry out of the top word
+    Words top_and_one(size, 0);
+    top_and_one.back() = u64{1} << 63;
+    top_and_one[0] |= 1;
+    moduli.push_back(top_and_one);
+    Words three(size, 0);
+    three[0] = 3;
+    moduli.push_back(three);
+    Words one(size, 0);
+    one[0] = 1;
+    moduli.push_back(one);
+    for (u32 i = 0; i < 4; ++i) {
+      Words modulus(size);
+      std::generate(modulus.begin(), modulus.end(), std::ref(random));
+      modulus[0] |= 1;
+      moduli.push_back(modulus);
+    }
+
+    for (const Words& modulus : moduli) {
+      INFO("lowest word " << modulus[0] << ", highest word " << modulus.back());
+      const Words zero(size, 0);
+      Words largest = modulus;
+      --largest[0];
+      std::vector<Words> values = {zero, largest};
+      if (IsBelow(one, modulus)) {
+        values.push_back(one);
+      }
+      Words any(size);
+      std::generate(any.begin(), any.end(), std::ref(random));
+      values.push_back(SlowMultiply(largest, any, modulus));
+      for (const Words& a : values) {
+        for (const Words& b : values) {
+          CheckAgainstSlowReference(a, b, modulus);
+        }
+      }
+    }
+  }
 }
