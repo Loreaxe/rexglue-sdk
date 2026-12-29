@@ -944,25 +944,6 @@ static rex::memory::PageAccess HostAccessFor(const BaseHeap& heap, u32 protect) 
   return IsRawPhysicalView(heap) ? rex::memory::PageAccess::kReadWrite : ToPageAccess(protect);
 }
 
-u32 FromPageAccess(rex::memory::PageAccess protect) {
-  switch (protect) {
-    case memory::PageAccess::kNoAccess:
-      return kernel::kMemoryProtectNoAccess;
-    case memory::PageAccess::kReadOnly:
-      return kernel::kMemoryProtectRead;
-    case memory::PageAccess::kReadWrite:
-      return kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite;
-    case memory::PageAccess::kExecuteReadOnly:
-      REX_ASSERT_ALWAYS();
-      return kernel::kMemoryProtectRead;
-    case memory::PageAccess::kExecuteReadWrite:
-      REX_ASSERT_ALWAYS();
-      return kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite;
-  }
-
-  return kernel::kMemoryProtectNoAccess;
-}
-
 BaseHeap::BaseHeap() : membase_(nullptr), heap_base_(0), heap_size_(0), page_size_(0) {}
 
 BaseHeap::~BaseHeap() = default;
@@ -1755,6 +1736,11 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
     return false;
   }
 
+  // From the page table and not from the host, where a write watched page is read only.
+  if (old_protect) {
+    *old_protect = page_table_[start_page_number].current_protect;
+  }
+
   // Guest pages smaller than host pages are reconciled after the page table update.
   if (page_size_ >= memory_->system_page_size_ && !IsRawPhysicalView(*this)) {
     const u32 host_page_size = memory_->system_page_size_;
@@ -1773,15 +1759,12 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
     };
     // Coalesce host pages with equal access into one Protect call.
     u8* const heap_host_base = membase_ + heap_base_;
-    memory::PageAccess old_protect_access;
     u32 run_first = host_page_first;
     rex::memory::PageAccess run_access = host_access(run_first);
     const auto flush_run = [&](u32 run_end) {
-      const bool first_run = run_first == host_page_first;
       if (!rex::memory::Protect(heap_host_base + static_cast<size_t>(run_first) * host_page_size,
                                 static_cast<size_t>(run_end - run_first) * host_page_size,
-                                run_access,
-                                old_protect && first_run ? &old_protect_access : nullptr)) {
+                                run_access, nullptr)) {
         DeferLog(rex::log::Level::kError,
                  "BaseHeap::Protect failed due to host VirtualProtect failure");
         return false;
@@ -1801,14 +1784,6 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
     }
     if (!flush_run(host_page_end)) {
       return false;
-    }
-
-    if (old_protect) {
-      *old_protect = FromPageAccess(old_protect_access);
-    }
-  } else {
-    if (old_protect) {
-      *old_protect = page_table_[start_page_number].current_protect;
     }
   }
 
@@ -2601,7 +2576,7 @@ bool PhysicalHeap::GetSystemPageRange(u32 virtual_address, u32 length, u32* out_
   return true;
 }
 
-bool PhysicalHeap::AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+bool PhysicalHeap::AnySystemPageFlag(u64 SystemPageFlagsBlock::*flags, u32 system_page_first,
                                      u32 system_page_last) const {
   const u32 block_index_first = system_page_first >> 6;
   const u32 block_index_last = system_page_last >> 6;

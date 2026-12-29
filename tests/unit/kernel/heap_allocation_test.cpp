@@ -864,6 +864,26 @@ REX_TEST_CASE("A protect to read only write-combine invalidates a watched physic
   CHECK(invalidations.count == 1);
 }
 
+REX_TEST_CASE("Protect returns the page protection of a watched range, not the host's",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  const u32 address = AllocViewRange(view);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    view.Release(address);
+  });
+
+  // The watch keeps the host page read only while the title may write it.
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(address), kViewRangeSize, true, false);
+  u32 old_protect = 0;
+  REQUIRE(view.Protect(address, kViewRangeSize, rex::kernel::kMemoryProtectRead, &old_protect));
+  CHECK((old_protect & kViewReadWrite) == kViewReadWrite);
+}
+
 REX_TEST_CASE("A protect to write-combine without read does not invalidate a watched range",
               "[kernel][physical]") {
   auto& memory = GetTestMemory();
