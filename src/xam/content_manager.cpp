@@ -153,6 +153,8 @@ namespace {
 
 constexpr std::string_view kGameUserContentDirName = "profile";
 
+thread_local std::function<bool(const std::filesystem::path&)> t_listing_omit;
+
 std::map<u32, std::string> ParseTitleFolders(std::string_view text) {
   std::map<u32, std::string> folders;
   while (!text.empty()) {
@@ -273,6 +275,10 @@ std::filesystem::path ContentManager::ResolveHeaderPathFor(
   return ResolvePackageHeaderPath(data.GetFileName(), used_xuid, data.title_id, data.content_type);
 }
 
+void ContentManager::SetListingFilter(std::function<bool(const std::filesystem::path&)> omit) {
+  t_listing_omit = std::move(omit);
+}
+
 std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     u32 device_id, u64 xuid, rex::kernel::XContentType content_type, u32 title_id) {
   std::vector<kernel::XCONTENT_AGGREGATE_DATA> result;
@@ -294,6 +300,13 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
   if (content_type != rex::kernel::XContentType::kMarketplaceContent && !IsOtherTitle(title_id)) {
     journal_.RecoverFolder(package_root);
   }
+  // The last changed first. Titles show the listing in the order they are given, so this order is
+  // what a player sees as the latest save.
+  struct Listed {
+    std::filesystem::path name;
+    std::filesystem::file_time_type changed;
+  };
+  std::vector<Listed> listed;
   std::error_code ec;
   std::error_code list_ec;
   const std::filesystem::directory_iterator end;
@@ -313,7 +326,18 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
         !IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
       continue;
     }
+    if (content_type != rex::kernel::XContentType::kMarketplaceContent && t_listing_omit &&
+        t_listing_omit(child.path())) {
+      REXSYS_INFO("content listing: '{}' is left out for the host", rex::string::PathToUTF8(name));
+      continue;
+    }
+    std::error_code time_ec;
+    const auto changed = child.last_write_time(time_ec);
+    listed.push_back({name, time_ec ? std::filesystem::file_time_type::min() : changed});
+  }
+  std::ranges::stable_sort(listed, std::ranges::greater{}, &Listed::changed);
 
+  for (const auto& [name, changed] : listed) {
     kernel::XCONTENT_AGGREGATE_DATA content_data{};
     if (auto header =
             ReadContentHeaderFile(rex::string::PathToUTF8(name), xuid, title_id, content_type)) {

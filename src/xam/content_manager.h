@@ -138,6 +138,7 @@ class ContentManager final : public rex::xam::IContentManager {
   std::vector<kernel::XCONTENT_AGGREGATE_DATA> ListContent(u32 device_id, u64 xuid,
                                                            rex::kernel::XContentType content_type,
                                                            u32 title_id = 0xFFFFFFFF) override;
+  void SetListingFilter(std::function<bool(const std::filesystem::path&)> omit) override;
   bool HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) override;
   [[nodiscard]] Result<void> CreateContent(std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) override;

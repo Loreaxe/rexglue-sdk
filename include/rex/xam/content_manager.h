@@ -75,7 +75,7 @@ class IContentManager : public NonCopyable {
   virtual ~IContentManager() = default;
 
   /**
-   * Lists the content packages of a type.
+   * Lists the content packages of a type, the last changed first.
    *
    * @param xuid The owner, 0 for shared content.
    * @param title_id The title, 0xFFFFFFFF for the running title.
@@ -84,6 +84,15 @@ class IContentManager : public NonCopyable {
   [[nodiscard]] virtual std::vector<kernel::XCONTENT_AGGREGATE_DATA> ListContent(
       u32 device_id, u64 xuid, rex::kernel::XContentType content_type,
       u32 title_id = 0xFFFFFFFF) = 0;
+
+  /**
+   * Sets which packages of a profile the listings made on the calling thread leave out. A title
+   * takes the listing as it is and acts on it, so a host that must keep a package off one list sets
+   * a filter around the call of the title that makes the list. Shared content is not filtered.
+   *
+   * @param omit Returns true for the folder of a package to leave out. Empty removes the filter.
+   */
+  virtual void SetListingFilter(std::function<bool(const std::filesystem::path&)> omit) = 0;
 
   [[nodiscard]] virtual bool HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
 
