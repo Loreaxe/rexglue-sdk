@@ -82,6 +82,13 @@ Result<void> GraphicsModule::Init() {
       driver_.reset();
       return surface;
     }
+  } else if (system_->GetSettings().offscreen.Get()) {
+    // A window with no surface. The driver builds its presenter and never presents.
+    if (auto surface = driver->SetSurface(NativeWindow{}); !surface) {
+      driver_->Shutdown();
+      driver_.reset();
+      return surface;
+    }
   }
   if (auto started = system_->Start(driver); !started) {
     driver_->Shutdown();

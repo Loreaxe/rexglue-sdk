@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include <rex/gpu/frame_image.h>
 #include <rex/math.h>
 #include <rex/platform.h>
 #include <rex/types.h>
@@ -148,6 +149,19 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
       u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
       u32 display_aspect_ratio_y,
       rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher);
+
+  /**
+   * Copies the latest guest output image to host memory and waits for the host GPU.
+   *
+   * Callable from any one thread at a time, also while the guest output is refreshed or painted.
+   *
+   * @param image_out Receives the image.
+   * @return True when an image was copied, false when none was refreshed yet, on failure and for a
+   *         host API without this.
+   */
+  [[nodiscard]] virtual bool CaptureGuestOutput([[maybe_unused]] FrameImage& image_out) {
+    return false;
+  }
 
   void AddOverlayLayer(gpu::IOverlayLayer* layer, size_t z_order) override;
   void RemoveOverlayLayer(gpu::IOverlayLayer* layer) override;

@@ -56,6 +56,9 @@ struct GraphicsSystem::State {
   std::deque<std::chrono::steady_clock::time_point> frame_times;
   u64 frame_count = 0;
 
+  /** Held while a frame is copied and while the driver changes, so none is stopped in a copy. */
+  std::mutex capture_mutex;
+
   std::mutex hook_mutex;
   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
 

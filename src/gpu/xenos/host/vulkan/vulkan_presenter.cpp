@@ -605,6 +605,158 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
   return refresher_succeeded;
 }
 
+bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
+  std::shared_ptr<GuestOutputImage> guest_output_image;
+  {
+    u32 mailbox_index;
+    std::unique_lock<std::mutex> consumer_lock(ConsumeGuestOutput(mailbox_index, nullptr, nullptr));
+    if (mailbox_index != UINT32_MAX &&
+        guest_output_images_[mailbox_index].ever_successfully_refreshed) {
+      guest_output_image = guest_output_images_[mailbox_index].image;
+    }
+    // The reference keeps the image alive. A refresh after the lock is released goes to the same
+    // queue, so the copy reads a whole image, that one or this one.
+  }
+  if (!guest_output_image) {
+    return false;
+  }
+
+  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+  const VkDevice device = vulkan_device_->GetDevice();
+  const VkExtent2D extent = guest_output_image->GetExtent();
+  const size_t pixel_count = static_cast<size_t>(extent.width) * extent.height;
+
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory buffer_memory = VK_NULL_HANDLE;
+  if (!objects::CreateDedicatedAllocationBuffer(
+          vulkan_device_, static_cast<VkDeviceSize>(sizeof(u32) * pixel_count),
+          VK_BUFFER_USAGE_TRANSFER_DST_BIT, objects::MemoryPurpose::kReadback, buffer,
+          buffer_memory)) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to create the guest output capture buffer");
+  }
+  // Freeing the memory also unmaps it.
+  const ScopeGuard buffer_guard([&dfn, device, buffer, buffer_memory] {
+    dfn.vkDestroyBuffer(device, buffer, nullptr);
+    dfn.vkFreeMemory(device, buffer_memory, nullptr);
+  });
+
+  VkCommandPoolCreateInfo command_pool_create_info = {};
+  command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+  command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+  command_pool_create_info.queueFamilyIndex = vulkan_device_->GetQueueFamilyGraphicsCompute();
+  VkCommandPool command_pool = VK_NULL_HANDLE;
+  if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr, &command_pool) !=
+      VK_SUCCESS) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to create the guest output capture command pool");
+  }
+  const ScopeGuard command_pool_guard(
+      [&dfn, device, command_pool] { dfn.vkDestroyCommandPool(device, command_pool, nullptr); });
+
+  VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
+  command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  command_buffer_allocate_info.commandPool = command_pool;
+  command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  command_buffer_allocate_info.commandBufferCount = 1;
+  VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+  VkCommandBufferBeginInfo command_buffer_begin_info = {};
+  command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info, &command_buffer) !=
+          VK_SUCCESS ||
+      dfn.vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to begin the guest output capture command buffer");
+  }
+
+  VkImageMemoryBarrier image_barrier = {};
+  image_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  image_barrier.srcAccessMask = kGuestOutputInternalAccessMask;
+  image_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  image_barrier.oldLayout = kGuestOutputInternalLayout;
+  image_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  image_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  image_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  image_barrier.image = guest_output_image->GetImage();
+  image_barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+  image_barrier.subresourceRange.levelCount = 1;
+  image_barrier.subresourceRange.layerCount = 1;
+  dfn.vkCmdPipelineBarrier(command_buffer, kGuestOutputInternalStageMask,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                           &image_barrier);
+
+  VkBufferImageCopy copy = {};
+  copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+  copy.imageSubresource.layerCount = 1;
+  copy.imageExtent = {extent.width, extent.height, 1};
+  dfn.vkCmdCopyImageToBuffer(command_buffer, guest_output_image->GetImage(),
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+
+  // A fence alone does not make the writes visible to the host.
+  VkBufferMemoryBarrier buffer_barrier = {};
+  buffer_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  buffer_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  buffer_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  buffer_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buffer_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buffer_barrier.buffer = buffer;
+  buffer_barrier.size = VK_WHOLE_SIZE;
+  std::swap(image_barrier.srcAccessMask, image_barrier.dstAccessMask);
+  std::swap(image_barrier.oldLayout, image_barrier.newLayout);
+  dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_HOST_BIT | kGuestOutputInternalStageMask, 0, 0,
+                           nullptr, 1, &buffer_barrier, 1, &image_barrier);
+  if (dfn.vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to end the guest output capture command buffer");
+  }
+
+  // Declared after the guards, so it waits for the GPU before they destroy what the copy uses.
+  VulkanSubmissionTracker submission_tracker(vulkan_device_);
+  {
+    VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
+        submission_tracker.AcquireFenceToAdvanceSubmission());
+    VkSubmitInfo submit_info = {};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &command_buffer;
+    bool submitted = false;
+    if (fence_acquisition.GetFence() != VK_NULL_HANDLE) {
+      const VulkanDevice::Queue::Acquisition queue_acquisition =
+          vulkan_device_->AcquireQueue(vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
+      submitted = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info,
+                                    fence_acquisition.GetFence()) == VK_SUCCESS;
+    }
+    if (!submitted) {
+      fence_acquisition.SubmissionFailedOrDiscarded();
+      REXUI_FAIL(false, "VulkanPresenter: Failed to submit the guest output capture");
+    }
+  }
+  if (!submission_tracker.AwaitAllSubmissionsCompletion()) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to await the guest output capture");
+  }
+
+  void* mapping = nullptr;
+  if (dfn.vkMapMemory(device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to map the guest output capture buffer");
+  }
+  // Cached memory is not always coherent.
+  VkMappedMemoryRange range = {};
+  range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+  range.memory = buffer_memory;
+  range.size = VK_WHOLE_SIZE;
+  if (dfn.vkInvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to read the guest output capture buffer");
+  }
+
+  image_out.width = extent.width;
+  image_out.height = extent.height;
+  image_out.pixels.resize(sizeof(u32) * pixel_count);
+  static_assert(kGuestOutputFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+  const auto* const source = static_cast<const u32*>(mapping);
+  for (size_t i = 0; i < pixel_count; ++i) {
+    UnpackRGB10(source[i], &image_out.pixels[i * 4]);
+  }
+  return true;
+}
+
 VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     const VulkanDevice* vulkan_device, const VulkanSettings& settings, VkSurfaceKHR surface,
     u32 width, u32 height, bool vsync, VkSwapchainKHR old_swapchain, u32& present_queue_family_out,

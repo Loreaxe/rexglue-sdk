@@ -38,6 +38,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+  [[nodiscard]] bool CaptureFrame(FrameImage& image) override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

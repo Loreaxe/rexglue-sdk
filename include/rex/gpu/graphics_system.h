@@ -12,6 +12,7 @@
 
 #include <string>
 
+#include <rex/gpu/frame_image.h>
 #include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/setting.h>
@@ -36,6 +37,10 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
       "driver in an app that does not require one, or any for d3d12 on Windows and vulkan "
       "elsewhere",
       kInitOnly);
+  REX_SETTING(bool, offscreen, false,
+              "Keep the finished frames of an app without a window, which IGraphicsSystem::"
+              "CaptureFrame then copies",
+              kInitOnly);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});
@@ -55,7 +60,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -70,6 +75,17 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  /**
+   * Copies the latest finished title frame to host memory at the size the title gave it, without
+   * the overlays. Waits for the host GPU. Any thread but an overlay callback. An app without a
+   * window needs gpu.offscreen. GetFrameStats counts the finished frames.
+   *
+   * @param image Receives the frame. Its buffer is reused.
+   * @return True when a frame was copied, false with no driver, no frame yet or a driver that
+   *         cannot copy it.
+   */
+  [[nodiscard]] virtual bool CaptureFrame(FrameImage& image) = 0;
 };
 
 }  // namespace rex::gpu

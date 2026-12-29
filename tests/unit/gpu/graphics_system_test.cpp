@@ -142,6 +142,12 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     g_fake.Log("end");
     ++g_fake.presents;
   }
+  bool CaptureFrame(rex::gpu::FrameImage& image) override {
+    image.width = 1;
+    image.height = 1;
+    image.pixels = {1, 2, 3, 255};
+    return true;
+  }
 
   void InitializeRingBuffer(rex::u32, rex::u32) override { ++g_fake.ring_calls; }
   void EnableReadPointerWriteBack(rex::u32, rex::u32) override { ++g_fake.write_back_calls; }
@@ -195,6 +201,9 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
   bool Pump() { return RunFrame(); }
 
+  /** Sets gpu.offscreen. Change it before StartApp. */
+  bool offscreen = false;
+
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
   rex::gpu::IGraphicsControl* GetGraphicsControl() {
@@ -221,6 +230,10 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
     REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(rex::SettingLayer::kTitle, driver_));
     if (with_ui_) {
       REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "fake"));
+    }
+    if (offscreen) {
+      REX_TRY_VOID(
+          GetGraphics().GetSettings().offscreen.SetText(rex::SettingLayer::kTitle, "true"));
     }
     if (!frame_limit_.empty()) {
       REX_TRY_VOID(
@@ -390,6 +403,34 @@ REX_TEST_CASE("frame stats count new frames", "[gpu]") {
 
   graphics.ReportFrame();
   CHECK(graphics.GetFrameStats().frame_count == stats.frame_count + 1);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("CaptureFrame copies the frame of a driver that can", "[gpu]") {
+  GraphicsApp app("fake");
+  rex::gpu::FrameImage image;
+  REQUIRE(app.StartApp());
+  CHECK(app.GetGraphics().CaptureFrame(image));
+  CHECK(image.width == 1);
+  CHECK(image.pixels == std::vector<rex::u8>{1, 2, 3, 255});
+  app.Shutdown();
+}
+
+REX_TEST_CASE("CaptureFrame fails without a driver", "[gpu]") {
+  GraphicsApp app("fake", false, {}, rex::GraphicsFamily::kNone);
+  REQUIRE(app.StartApp());
+  rex::gpu::FrameImage image;
+  CHECK(!app.GetGraphics().CaptureFrame(image));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("gpu.offscreen gives an app without a window a surface of no type", "[gpu]") {
+  GraphicsApp app("fake");
+  app.offscreen = true;
+  REQUIRE(app.StartApp());
+  const std::vector<std::string> events = g_fake.Events();
+  REQUIRE(!events.empty());
+  CHECK(events.front() == "surface 0");
   app.Shutdown();
 }
 

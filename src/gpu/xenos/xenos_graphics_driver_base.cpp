@@ -118,6 +118,11 @@ void XenosGraphicsDriverBase::EndPresent() {
   }
 }
 
+bool XenosGraphicsDriverBase::CaptureFrame(FrameImage& image) {
+  Presenter* const presenter = GetHostPresenter();
+  return presenter != nullptr && presenter->CaptureGuestOutput(image);
+}
+
 bool XenosGraphicsDriverBase::IsVSyncEnabled() const {
   return graphics_settings_ != nullptr ? graphics_settings_->vsync.Get() : true;
 }

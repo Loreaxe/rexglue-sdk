@@ -76,6 +76,11 @@ rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
   return stats;
 }
 
+bool GraphicsSystem::CaptureFrame(FrameImage& image) {
+  std::lock_guard lock(state_->capture_mutex);
+  return state_->driver != nullptr && state_->driver->CaptureFrame(image);
+}
+
 void GraphicsSystem::State::CountFrame() {
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(stats_mutex);
@@ -128,7 +133,10 @@ void GraphicsSystem::SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)>
 Result<void> GraphicsSystem::Start(rex::gpu::IGraphicsDriver* graphics_driver) {
   Stop();
   State& state = *state_;
-  state.driver = graphics_driver;
+  {
+    std::lock_guard lock(state.capture_mutex);
+    state.driver = graphics_driver;
+  }
   if (graphics_driver == nullptr) {
     state.xenos = nullptr;
     return {};
@@ -150,7 +158,10 @@ void GraphicsSystem::Stop() {
            state.serve_ui(std::chrono::milliseconds{2})) {}
     state.present_thread.join();
   }
-  state.driver = nullptr;
+  {
+    std::lock_guard lock(state.capture_mutex);
+    state.driver = nullptr;
+  }
   state.xenos = nullptr;
 }
 

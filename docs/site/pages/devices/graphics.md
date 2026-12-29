@@ -71,6 +71,7 @@ A driver presents frames through two objects. The graphics provider holds the co
 
 - With a window, the driver creates both in the first `SetSurface` call, when the graphics system starts. If either cannot be created, graphics fails to start.
 - Without a window, the driver creates only the graphics provider, when a game attaches.
+- Without a window and with `gpu.offscreen` on, the driver creates both, as with a window that has no surface. It presents nothing and keeps the last finished frame for `CaptureFrame`.
 
 The graphics system makes the present calls of a driver from one thread, the present thread. The ring buffer and register calls of a Xenos driver come from guest threads. The present thread runs this loop:
 
@@ -96,6 +97,8 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 `BeginPresent` returns false while the window is minimized, has no surface or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
+
+`IGraphicsSystem::CaptureFrame` copies the last finished frame to host memory as rows of R, G, B and 255. It waits for the host GPU, so do not call it on every frame of a game that must stay fast. It returns false before the first frame and with a driver that cannot copy a frame. The Vulkan driver can. The Direct3D 12 and null drivers cannot.
 
 ## MMIO Block
 

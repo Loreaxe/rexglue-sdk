@@ -11,6 +11,7 @@
 #pragma once
 
 #include <rex/driver.h>
+#include <rex/gpu/frame_image.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
 #include <rex/guest.h>
@@ -93,6 +94,19 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
 
   /** Finishes the present started by a BeginPresent that returned true. */
   virtual void EndPresent() = 0;
+
+  /**
+   * Copies the latest finished title frame to host memory and waits for the host GPU to do it. Any
+   * thread but one at a time, between Initialize and Shutdown.
+   *
+   * @param image Receives the frame. Unspecified when the call fails.
+   * @return True when a frame was copied, false when there is none yet or the driver cannot copy
+   * it.
+   */
+  [[nodiscard]] virtual bool CaptureFrame(FrameImage& image) {
+    (void)image;
+    return false;
+  }
 };
 
 }  // namespace rex::gpu
