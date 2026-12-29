@@ -65,6 +65,26 @@ REX_TEST_CASE("An address too many replaces the oldest", "[gpu]") {
   CHECK(!reads.HasAny());
 }
 
+REX_TEST_CASE("Draws are required until the resolve whose own data is read", "[gpu]") {
+  ResolveReads reads;
+  reads.Expect(0x1000, ResolveRead::kPreviousResolve);
+  CHECK(!reads.ExpectsThisResolve());
+  // Stated again with a newer need, and once more.
+  reads.Expect(0x1000, ResolveRead::kThisResolve);
+  reads.Expect(0x1000, ResolveRead::kThisResolve);
+  CHECK(reads.ExpectsThisResolve());
+  CHECK(!reads.Take(0x2000, 4).has_value());
+  CHECK(reads.ExpectsThisResolve());
+  CHECK(reads.Take(0x1000, 4) == ResolveRead::kThisResolve);
+  CHECK(!reads.ExpectsThisResolve());
+  // An address whose resolve never comes is forgotten when others replace it.
+  reads.Expect(0x1000, ResolveRead::kThisResolve);
+  for (u32 i = 0; i < ResolveReads::kCapacity; ++i) {
+    reads.Expect(0x1000 * (i + 2), ResolveRead::kPreviousResolve);
+  }
+  CHECK(!reads.ExpectsThisResolve());
+}
+
 REX_TEST_CASE("A stated read raises the readback mode of its resolve", "[gpu]") {
   using enum ReadbackResolveMode;
   CHECK(ApplyResolveRead(kDisabled, std::nullopt) == kDisabled);

@@ -42,8 +42,9 @@ class ResolveReads {
     std::lock_guard lock(mutex_);
     for (Entry& entry : entries_) {
       if (entry.expected && entry.address == physical_address) {
-        if (read == ResolveRead::kThisResolve) {
+        if (read == ResolveRead::kThisResolve && entry.read != read) {
           entry.read = read;
+          this_resolve_count_.fetch_add(1, std::memory_order_release);
         }
         return;
       }
@@ -60,12 +61,25 @@ class ResolveReads {
     }
     if (!place->expected) {
       count_.fetch_add(1, std::memory_order_release);
+    } else if (place->read == ResolveRead::kThisResolve) {
+      this_resolve_count_.fetch_sub(1, std::memory_order_release);
+    }
+    if (read == ResolveRead::kThisResolve) {
+      this_resolve_count_.fetch_add(1, std::memory_order_release);
     }
     *place = Entry{true, physical_address, read, ++last_order_};
   }
 
   /** Tells whether any address is stated, without the lock. */
   bool HasAny() const { return count_.load(std::memory_order_acquire) != 0; }
+
+  /**
+   * Tells whether the data of a resolve to come is stated, without the lock. The draws until that
+   * resolve make its picture.
+   */
+  bool ExpectsThisResolve() const {
+    return this_resolve_count_.load(std::memory_order_acquire) != 0;
+  }
 
   /**
    * Takes every address in a resolved range. Command processor thread.
@@ -88,6 +102,9 @@ class ResolveReads {
       if (!taken || entry.read == ResolveRead::kThisResolve) {
         taken = entry.read;
       }
+      if (entry.read == ResolveRead::kThisResolve) {
+        this_resolve_count_.fetch_sub(1, std::memory_order_release);
+      }
       entry.expected = false;
       count_.fetch_sub(1, std::memory_order_release);
     }
@@ -108,6 +125,7 @@ class ResolveReads {
   std::array<Entry, kCapacity> entries_{};
   u64 last_order_ = 0;
   std::atomic<u32> count_{0};
+  std::atomic<u32> this_resolve_count_{0};
 };
 
 }  // namespace rex::gpu

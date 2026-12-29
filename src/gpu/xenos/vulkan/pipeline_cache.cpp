@@ -844,7 +844,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-    const IPipelineLayoutProvider*& pipeline_layout_out, bool transfer_skipped,
+    const IPipelineLayoutProvider*& pipeline_layout_out, bool draw_required,
     void** pipeline_handle_out, bool* rasterizer_discard_out) {
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
@@ -893,7 +893,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
       vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
-      transfer_skipped);
+      draw_required);
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](const Pipeline& queued) {
     if (!async_allowed && queued.is_placeholder.load(std::memory_order_acquire)) {

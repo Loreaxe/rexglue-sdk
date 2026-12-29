@@ -2277,13 +2277,16 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   } else {
     bound_depth_and_color_render_target_bits = 0;
   }
+  // The title's CPU reads the resolve of these draws, which are not issued again.
+  const bool draw_required = render_target_cache_->IsLastUpdateTransferSkipped() ||
+                             graphics_system_->GetResolveReads().ExpectsThisResolve();
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
           bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
-          render_target_cache_->IsLastUpdateTransferSkipped())) {
+          draw_required)) {
     return false;
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {

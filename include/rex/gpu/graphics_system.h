@@ -94,6 +94,9 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
    * the title issues the resolve, each time it is read. Any guest thread. Does nothing without a
    * Xenos driver.
    *
+   * With kThisResolve, call it before the draws of the picture too. Until that resolve the driver
+   * skips no draw whose pipeline is not ready, so the picture is whole.
+   *
    * @param physical_address Guest physical address in the resolved range.
    * @param read How new the data must be.
    */

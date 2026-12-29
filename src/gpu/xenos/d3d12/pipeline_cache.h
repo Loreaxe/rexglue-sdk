@@ -93,8 +93,8 @@ class PipelineCache {
    * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
    * @param pipeline_handle_out Receives the pipeline handle.
    * @param root_signature_out Receives the root signature.
-   * @param transfer_skipped True when a render target transfer of the draw was skipped, which
-   *                         creates the pipeline before returning.
+   * @param draw_required True when the draw must not be skipped, which creates the pipeline before
+   *                      returning.
    * @return True when the pipeline was configured.
    */
   bool ConfigurePipeline(D3D12Shader::D3D12Translation* vertex_shader,
@@ -104,7 +104,7 @@ class PipelineCache {
                          u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
                          const u32* bound_depth_and_color_render_target_formats,
                          void** pipeline_handle_out, ID3D12RootSignature** root_signature_out,
-                         bool transfer_skipped);
+                         bool draw_required);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
