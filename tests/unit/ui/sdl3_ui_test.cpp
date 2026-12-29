@@ -19,6 +19,7 @@
 
 #include <rex/driver.h>
 #include <rex/driver_registration.h>
+#include <rex/init.h>
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -75,6 +76,10 @@ REX_TEST_CASE_METHOD(Fixture, "the video driver setting is ui.sdl.video_driver w
       REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "ui.video_driver", "dummy").has_value());
   CHECK((*found)->GetText() == "dummy");
   driver->Shutdown();
+  driver.reset();
+  // The end of a run logs the notice of the old name. Else the next app a test starts would.
+  REQUIRE(rex::Init(rex::Config{}).has_value());
+  rex::Shutdown();
 }
 
 REX_TEST_CASE("a video scope pins the running video driver", "[ui][sdl3]") {
