@@ -13,6 +13,8 @@
 #include <climits>
 #include <cmath>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <utility>
 
 #include <rex/assert.h>
@@ -53,6 +55,7 @@ PresentSync ChooseConnectionPresentSync(bool vsync, bool tearing_supported) {
 
 D3D12Presenter::~D3D12Presenter() {
   paint_context_.AwaitSwapChainUsageCompletion();
+  capture_submission_tracker_.Shutdown();
   guest_output_resource_refresher_submission_tracker_.Shutdown();
   ui_submission_tracker_.Shutdown();
 }
@@ -250,6 +253,125 @@ bool D3D12Presenter::DriverRefreshGuestOutput(
       guest_output_resource_refresher_submission_tracker_.GetCurrentSubmission();
   guest_output_resource_refresher_submission_tracker_.NextSubmission();
   return refresher_succeeded;
+}
+
+bool D3D12Presenter::PrepareCapture(UINT64 size) {
+  ID3D12Device* const device = provider_.GetDevice();
+  if (!capture_submission_tracker_ready_) {
+    capture_submission_tracker_ready_ =
+        capture_submission_tracker_.Initialize(device, provider_.GetDirectQueue());
+    if (!capture_submission_tracker_ready_) {
+      return false;
+    }
+  }
+  // The last capture may have failed with its copy still running.
+  if (!capture_submission_tracker_.AwaitAllSubmissionsCompletion()) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to await the last guest output capture");
+  }
+  if (!capture_command_allocator_ &&
+      FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                            IID_PPV_ARGS(&capture_command_allocator_)))) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to create the guest output capture allocator");
+  }
+  if (!capture_command_list_) {
+    if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                         capture_command_allocator_.Get(), nullptr,
+                                         IID_PPV_ARGS(&capture_command_list_)))) {
+      REXUI_FAIL(false, "D3D12Presenter: Failed to create the guest output capture command list");
+    }
+    // A new list is open. CaptureGuestOutput opens it itself.
+    capture_command_list_->Close();
+  }
+  if (capture_buffer_ && capture_buffer_size_ == size) {
+    return true;
+  }
+  capture_buffer_.Reset();
+  capture_buffer_size_ = 0;
+  D3D12_RESOURCE_DESC buffer_desc;
+  objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
+  if (FAILED(device->CreateCommittedResource(
+          &objects::kHeapPropertiesReadback, provider_.GetHeapFlagCreateNotZeroed(), &buffer_desc,
+          D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&capture_buffer_)))) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to create the guest output capture buffer");
+  }
+  capture_buffer_size_ = size;
+  return true;
+}
+
+bool D3D12Presenter::CaptureGuestOutput(FrameImage& image_out) {
+  std::lock_guard capture_lock(capture_mutex_);
+  // The reference keeps the texture alive. A refresh after the lock is released goes to the same
+  // queue, so the copy reads a whole image, that one or this one.
+  Microsoft::WRL::ComPtr<ID3D12Resource> guest_output_resource;
+  {
+    u32 mailbox_index;
+    std::unique_lock<std::mutex> consumer_lock(ConsumeGuestOutput(mailbox_index, nullptr, nullptr));
+    if (mailbox_index != UINT32_MAX) {
+      guest_output_resource = guest_output_resources_[mailbox_index].second;
+    }
+  }
+  if (!guest_output_resource) {
+    return false;
+  }
+
+  const D3D12_RESOURCE_DESC texture_desc = guest_output_resource->GetDesc();
+  D3D12_TEXTURE_COPY_LOCATION copy_dest = {};
+  UINT64 buffer_size = 0;
+  provider_.GetDevice()->GetCopyableFootprints(&texture_desc, 0, 1, 0, &copy_dest.PlacedFootprint,
+                                               nullptr, nullptr, &buffer_size);
+  if (!PrepareCapture(buffer_size)) {
+    return false;
+  }
+
+  if (FAILED(capture_command_allocator_->Reset()) ||
+      FAILED(capture_command_list_->Reset(capture_command_allocator_.Get(), nullptr))) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to begin the guest output capture command list");
+  }
+  D3D12_RESOURCE_BARRIER barrier = {};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = guest_output_resource.Get();
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  barrier.Transition.StateBefore = kGuestOutputInternalState;
+  barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  capture_command_list_->ResourceBarrier(1, &barrier);
+  copy_dest.pResource = capture_buffer_.Get();
+  copy_dest.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  D3D12_TEXTURE_COPY_LOCATION copy_source = {};
+  copy_source.pResource = guest_output_resource.Get();
+  copy_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  copy_source.SubresourceIndex = 0;
+  capture_command_list_->CopyTextureRegion(&copy_dest, 0, 0, 0, &copy_source, nullptr);
+  std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+  capture_command_list_->ResourceBarrier(1, &barrier);
+  if (FAILED(capture_command_list_->Close())) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to end the guest output capture command list");
+  }
+  ID3D12CommandList* const execute_command_list = capture_command_list_.Get();
+  provider_.GetDirectQueue()->ExecuteCommandLists(1, &execute_command_list);
+  if (!capture_submission_tracker_.NextSubmission() ||
+      !capture_submission_tracker_.AwaitAllSubmissionsCompletion()) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to await the guest output capture");
+  }
+
+  const D3D12_RANGE read_range = {0, static_cast<SIZE_T>(buffer_size)};
+  void* mapping = nullptr;
+  if (FAILED(capture_buffer_->Map(0, &read_range, &mapping))) {
+    REXUI_FAIL(false, "D3D12Presenter: Failed to map the guest output capture buffer");
+  }
+  image_out.width = static_cast<u32>(texture_desc.Width);
+  image_out.height = texture_desc.Height;
+  const size_t row_size = static_cast<size_t>(image_out.width) * 4;
+  image_out.pixels.resize(row_size * image_out.height);
+  static_assert(kGuestOutputFormat == DXGI_FORMAT_R10G10B10A2_UNORM);
+  for (u32 y = 0; y < image_out.height; ++y) {
+    const auto* const row = reinterpret_cast<const u32*>(
+        static_cast<const u8*>(mapping) + copy_dest.PlacedFootprint.Offset +
+        static_cast<size_t>(copy_dest.PlacedFootprint.Footprint.RowPitch) * y);
+    UnpackRGB10(std::span(row, image_out.width), &image_out.pixels[row_size * y]);
+  }
+  const D3D12_RANGE written_range = {0, 0};
+  capture_buffer_->Unmap(0, &written_range);
+  return true;
 }
 
 void D3D12Presenter::PaintContext::DestroySwapChain() {

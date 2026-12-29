@@ -1886,7 +1886,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
   TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
 
-  presenter->RefreshGuestOutput(
+  const bool refreshed = presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
       [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
@@ -2139,6 +2139,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 
   // End the frame even without presenting, to prevent leaking per frame resources.
   EndSubmission(true);
+  graphics_system_->DeliverFrame(refreshed ? XenosGraphicsDriverBase::SwapResult::kFinished
+                                           : XenosGraphicsDriverBase::SwapResult::kNoImage);
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {

@@ -13,6 +13,7 @@
 
 #include <array>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include <rex/math.h>
@@ -95,6 +96,8 @@ class D3D12Presenter final : public Presenter {
   const D3D12Provider& GetProvider() const { return provider_; }
 
   gpu::Surface::TypeFlags GetSupportedSurfaceTypes() const override;
+
+  [[nodiscard]] bool CaptureGuestOutput(FrameImage& image_out) override;
 
   void AwaitUISubmissionCompletionFromUIThread(UINT64 submission_index) {
     ui_submission_tracker_.AwaitSubmissionCompletion(submission_index);
@@ -212,6 +215,9 @@ class D3D12Presenter final : public Presenter {
 
   bool InitializeSurfaceIndependent();
 
+  /** Makes the objects of a capture of that many bytes, with no copy of an older one running. */
+  [[nodiscard]] bool PrepareCapture(UINT64 size);
+
   const D3D12Provider& provider_;
 
   /** True when DXGI supports DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, used for variable refresh rate. */
@@ -232,6 +238,18 @@ class D3D12Presenter final : public Presenter {
   std::array<std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>, kGuestOutputMailboxSize>
       guest_output_resources_;
   D3D12SubmissionTracker guest_output_resource_refresher_submission_tracker_;
+
+  /**
+   * What CaptureGuestOutput copies with, kept from one capture to the next, as a host may take each
+   * frame. The mutex guards all of it.
+   */
+  std::mutex capture_mutex_;
+  D3D12SubmissionTracker capture_submission_tracker_;
+  bool capture_submission_tracker_ready_ = false;
+  Microsoft::WRL::ComPtr<ID3D12CommandAllocator> capture_command_allocator_;
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> capture_command_list_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> capture_buffer_;
+  UINT64 capture_buffer_size_ = 0;
 
   /** Submission tracker whose indices go to UI drawers, accessed from the UI thread only. */
   D3D12SubmissionTracker ui_submission_tracker_;
