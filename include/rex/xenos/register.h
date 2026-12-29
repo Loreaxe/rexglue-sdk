@@ -893,7 +893,7 @@ inline std::optional<u32> ReadFixedRegister(u32 index, const VideoMode& mode) {
       return 0x0000200E;
     case static_cast<u32>(Register::D1MODE_V_COUNTER):
       return std::min(mode.height, kViewportLimit);
-    case static_cast<u32>(Register::D1MODE_VBLANK_VLINE_STATUS):
+    case static_cast<u32>(Register::D1MODE_INTERRUPT_STATUS):
       return 1;
     case static_cast<u32>(Register::AVIVO_D1MODE_VIEWPORT_SIZE):
       return (std::min(mode.width, kViewportLimit) << 16) | std::min(mode.height, kViewportLimit);
