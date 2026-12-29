@@ -60,6 +60,12 @@ option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry an
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)
 option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)
 
+if (ANDROID)
+  option(REXGLUE_ANDROID_HOST_TOOL
+         "Build and install the rexglue tool for the build machine with the Android libraries" ON
+  )
+endif ()
+
 if (APPLE)
   option(REXGLUE_MACOS_VULKAN_RUNTIME
          "Ship the Vulkan loader and MoltenVK of the Vulkan SDK with the macOS libraries" ON

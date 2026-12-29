@@ -38,7 +38,7 @@ rex_target_pch(rexglue <CLI/CLI.hpp>)
 
 # The tool runs at build time. An Android build cannot run its own tool, and it builds a second one
 # for the build machine.
-if (CMAKE_CROSSCOMPILING AND ANDROID)
+if (CMAKE_CROSSCOMPILING AND ANDROID AND REXGLUE_ANDROID_HOST_TOOL)
   include(${REXGLUE_ROOT}/cmake/rexglue_host_tool.cmake)
   rexglue_add_host_tool()
 else ()

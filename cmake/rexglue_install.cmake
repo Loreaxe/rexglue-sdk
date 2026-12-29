@@ -20,12 +20,12 @@ set(_timed_keep
     ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
 # An Android package holds the rexglue tool of the build machine in host/bin, with the shared
-# libraries it loads, and no rexglue for Android.
+# libraries it loads, and no rexglue for Android. Without REXGLUE_ANDROID_HOST_TOOL it holds none.
 set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS})
 if (TARGET rexglue-host)
   set(_tool_dir host/bin)
   list(APPEND _timed_keep ${_tool_dir})
-else ()
+elseif (NOT ANDROID)
   set(_tool_dir ${CMAKE_INSTALL_BINDIR})
   list(APPEND _timed_targets rexglue)
 endif ()
@@ -213,7 +213,7 @@ endif ()
     @ONLY
   )
   install(CODE "${_host_install_code}")
-else ()
+elseif (NOT ANDROID)
   install(
     TARGETS rexglue
     EXPORT rexglueTargets
