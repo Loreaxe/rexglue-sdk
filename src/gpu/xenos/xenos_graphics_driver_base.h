@@ -34,6 +34,7 @@
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
+#include "gpu/xenos/resolve_reads.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "gpu/xenos/xenos_export.h"
 
@@ -85,6 +86,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
   u32 ReadRegister(u32 index) override;
   void WriteRegister(u32 index, u32 value) override;
+  void ExpectResolveRead(u32 physical_address, ResolveRead read) override {
+    resolve_reads_.Expect(physical_address, read);
+  }
 
   ::rex::gpu::Presenter* GetHostPresenter() const {
     return presentation_ ? presentation_->GetPresenter() : nullptr;
@@ -103,6 +107,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   xenos::RegisterFile* GetRegisterFile() { return &register_file_; }
   CommandProcessor* GetCommandProcessor() const { return command_processor_.get(); }
+  ResolveReads& GetResolveReads() { return resolve_reads_; }
 
   void DispatchInterruptCallback(u32 source, u32 cpu);
 
@@ -177,6 +182,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_write_once_;
   std::unique_ptr<CommandProcessor> command_processor_;
+  ResolveReads resolve_reads_;
 
  private:
   std::unique_ptr<XenosPresentation> presentation_;

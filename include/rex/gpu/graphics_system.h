@@ -13,6 +13,7 @@
 #include <string>
 
 #include <rex/gpu/frame_image.h>
+#include <rex/gpu/resolve_read.h>
 #include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/setting.h>
@@ -60,7 +61,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -86,6 +87,17 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
    *         cannot copy it.
    */
   [[nodiscard]] virtual bool CaptureFrame(FrameImage& image) = 0;
+
+  /**
+   * States that the title's CPU reads the next resolve covering an address. The driver then copies
+   * that one resolve back to guest memory, whatever gpu.xenos.readback_resolve says. Call it before
+   * the title issues the resolve, each time it is read. Any guest thread. Does nothing without a
+   * Xenos driver.
+   *
+   * @param physical_address Guest physical address in the resolved range.
+   * @param read How new the data must be.
+   */
+  virtual void ExpectResolveRead(u32 physical_address, ResolveRead read) = 0;
 };
 
 }  // namespace rex::gpu

@@ -100,6 +100,25 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 
 `IGraphicsSystem::CaptureFrame` copies the last finished frame to host memory as rows of R, G, B and 255. It waits for the host GPU, so do not call it on every frame of a game that must stay fast. It returns false before the first frame and with a driver that cannot copy a frame. The Vulkan driver can. The Direct3D 12 and null drivers cannot.
 
+## Reading a Resolve
+
+The result of a render to texture resolve stays on the host GPU. A game that reads it on the CPU, for example to measure the brightness of the picture, then reads old memory. `gpu.xenos.readback_resolve` copies every resolve back, which costs time for the ones the game never reads.
+
+A [hook](../codegen/hooks.md) that knows the address calls `ExpectResolveRead` before the game issues the resolve, each time the game reads it:
+
+```cpp
+if (rex::gpu::IGraphicsSystem* graphics = REX_GRAPHICS()) {
+  graphics->ExpectResolveRead(address, rex::gpu::ResolveRead::kPreviousResolve);
+}
+```
+
+| Value | The game reads | Cost |
+|---|---|---|
+| `kThisResolve` | The result of this resolve | The driver waits for the host GPU. |
+| `kPreviousResolve` | The result of the same resolve one time earlier | The driver waits only while the host GPU has not finished that result. The first time it waits as `kThisResolve` does. |
+
+The address is a guest physical address anywhere in the resolved range. The driver keeps 16 addresses that no resolve has reached, and one more replaces the oldest.
+
 ## MMIO Block
 
 Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to the driver. See [MMIO Blocks](../runtime/memory.md#mmio-blocks).

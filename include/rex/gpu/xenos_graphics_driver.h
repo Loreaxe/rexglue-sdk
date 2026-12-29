@@ -11,6 +11,7 @@
 #pragma once
 
 #include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/resolve_read.h>
 #include <rex/types.h>
 
 namespace rex::gpu {
@@ -43,6 +44,18 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
 
   /** Writes a GPU register for the guest. Any guest thread. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  /**
+   * States that the title's CPU reads the next resolve covering an address, so that one resolve is
+   * copied back to guest memory. Any guest thread. A driver that draws nothing ignores it.
+   *
+   * @param physical_address Guest physical address in the resolved range.
+   * @param read How new the data must be.
+   */
+  virtual void ExpectResolveRead(u32 physical_address, ResolveRead read) {
+    (void)physical_address;
+    (void)read;
+  }
 };
 
 }  // namespace rex::gpu

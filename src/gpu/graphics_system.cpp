@@ -81,6 +81,12 @@ bool GraphicsSystem::CaptureFrame(FrameImage& image) {
   return state_->driver != nullptr && state_->driver->CaptureFrame(image);
 }
 
+void GraphicsSystem::ExpectResolveRead(u32 physical_address, ResolveRead read) {
+  if (state_->xenos != nullptr) {
+    state_->xenos->ExpectResolveRead(physical_address, read);
+  }
+}
+
 void GraphicsSystem::State::CountFrame() {
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(stats_mutex);

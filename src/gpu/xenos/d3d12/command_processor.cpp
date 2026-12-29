@@ -2736,7 +2736,8 @@ bool D3D12CommandProcessor::IssueCopy() {
   DebugMarkerScope debug_marker_scope{*this};
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  if (readback_mode == ReadbackResolveMode::kDisabled &&
+      !graphics_system_->GetResolveReads().HasAny()) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                          written_address, written_length);
@@ -2755,7 +2756,14 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     return true;
   }
 
+  const ReadbackResolveMode readback_mode = readback::ApplyResolveRead(
+      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get()),
+      graphics_system_->GetResolveReads().Take(written_address, written_length));
+
   if (!GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
+    return true;
+  }
+  if (readback_mode == ReadbackResolveMode::kDisabled) {
     return true;
   }
 
@@ -2933,8 +2941,6 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
   rb.submission_written[write_index] = submission_current_;
   rb.written_size[write_index] = written_length;
 
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
   const u32 previous_index = 1 - write_index;
   readback::SlotView previous_slot;
   previous_slot.mapped = rb.buffers[previous_index] && rb.mapped_data[previous_index];

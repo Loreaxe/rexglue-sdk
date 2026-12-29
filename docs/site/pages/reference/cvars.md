@@ -360,6 +360,8 @@ Two features copy GPU results back to guest memory. Each has one setting for all
 
 Set the `gpu.xenos` setting and leave the settings of the drivers unset.
 
+`gpu.xenos.readback_resolve` applies to every resolve of a game. Code that knows which resolve the game reads can leave it at `none` and call `IGraphicsSystem::ExpectResolveRead` for that one. See [Reading a Resolve](../devices/graphics.md#reading-a-resolve).
+
 ### runtime
 
 These settings exist while the `rexkernel` SDK module is connected. Declared by `RuntimeSettings`, which `rexkernel` adds to the registry in `Connect`.

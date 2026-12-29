@@ -12,10 +12,12 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include <rex/gpu/resolve_read.h>
 #include <rex/types.h>
 
 namespace rex::gpu {
@@ -52,6 +54,16 @@ constexpr ReadbackResolveMode SelectResolveMode(ReadbackResolveMode shared_mode,
     return shared_mode;
   }
   return legacy_enabled ? ReadbackResolveMode::kFast : ReadbackResolveMode::kDisabled;
+}
+
+/** Raises the readback mode of one resolve to what the CPU read stated for it needs. */
+constexpr ReadbackResolveMode ApplyResolveRead(ReadbackResolveMode mode,
+                                               std::optional<ResolveRead> read) {
+  if (!read || mode == ReadbackResolveMode::kFull) {
+    return mode;
+  }
+  return *read == ResolveRead::kThisResolve ? ReadbackResolveMode::kFull
+                                            : ReadbackResolveMode::kFast;
 }
 
 /** True when the last GPU write to a slot has completed. 0 means never written. */

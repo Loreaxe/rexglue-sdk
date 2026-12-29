@@ -3923,7 +3923,8 @@ bool VulkanCommandProcessor::IssueCopy() {
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  if (readback_mode == ReadbackResolveMode::kDisabled &&
+      !graphics_system_->GetResolveReads().HasAny()) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                          written_address, written_length);
@@ -3947,12 +3948,14 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     return true;
   }
 
+  const ReadbackResolveMode readback_mode = readback::ApplyResolveRead(
+      GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get()),
+      graphics_system_->GetResolveReads().Take(written_address, written_length));
+
   if (!GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
     return true;
   }
 
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     return true;
   }
