@@ -120,22 +120,33 @@ inline timespec DurationToTimeSpec(std::chrono::duration<Rep, Period> duration) 
 }
 
 /** Signals that interrupt a thread, mapped onto SIGRTMIN through SIGRTMAX. */
+#if defined(__APPLE__)
+// macOS has no realtime signals (SIGRTMIN..SIGRTMAX). Where they are missing coreclr stops threads
+// with SIGUSR1, so a process that hosts .NET leaves that one to it. Nothing on macOS sends SIGEMT.
+#if defined(SIGEMT)
+constexpr int kSuspendSignal = SIGEMT;
+#else
+// <sys/signal.h> hides the name under _POSIX_C_SOURCE without _DARWIN_C_SOURCE.
+constexpr int kSuspendSignal = 7;
+#endif
+constexpr int kUserCallbackSignal = SIGUSR2;
+#else
 // coreclr takes SIGRTMIN itself to stop threads for a garbage collection, so ours start 2 above it.
 constexpr int kFirstSignalOffset = 2;
+#endif
 
 enum class SignalType : u8 { kThreadSuspend, kThreadUserCallback, kCount };
 
 int GetSystemSignal(SignalType num) {
 #if defined(__APPLE__)
-  // macOS has no realtime signals (SIGRTMIN..SIGRTMAX), so the two user defined signals are used.
   switch (num) {
     case SignalType::kThreadSuspend:
-      return SIGUSR1;
+      return kSuspendSignal;
     case SignalType::kThreadUserCallback:
-      return SIGUSR2;
+      return kUserCallbackSignal;
     default:
       REX_UNHANDLED_CASE(num);
-      return SIGUSR1;
+      return kSuspendSignal;
   }
 #else
   auto result = SIGRTMIN + kFirstSignalOffset + static_cast<int>(num);
@@ -180,9 +191,9 @@ class SuspendSafeMutex {
 SignalType GetSystemSignalType(int num) {
 #if defined(__APPLE__)
   switch (num) {
-    case SIGUSR1:
+    case kSuspendSignal:
       return SignalType::kThreadSuspend;
-    case SIGUSR2:
+    case kUserCallbackSignal:
       return SignalType::kThreadUserCallback;
     default:
       REX_UNHANDLED_CASE(num);
