@@ -234,7 +234,7 @@ std::filesystem::path ContentManager::ResolveTitleRoot(u64 xuid, u32 title_id) c
 
 bool ContentManager::IsInDLCRoot(rex::kernel::XContentType content_type, u32 title_id) const {
   return !dlc_root_.empty() && content_type == rex::kernel::XContentType::kMarketplaceContent &&
-         !IsOtherTitle(title_id);
+         (title_id == kernel::kRunningTitleID || title_id == FindRunningTitleID());
 }
 
 std::filesystem::path ContentManager::ResolvePackagePath(
@@ -701,7 +701,11 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath() {
 }
 
 bool ContentManager::IsOtherTitle(u32 title_id) const {
-  return title_id != kernel::kRunningTitleID && title_id != FindRunningTitleID();
+  if (title_id == kernel::kRunningTitleID) {
+    return false;
+  }
+  const std::optional<u32> running = FindRunningTitleID();
+  return running && title_id != *running;
 }
 
 std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_view root_name) {

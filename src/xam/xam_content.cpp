@@ -125,6 +125,12 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
   return kernel::X_ERROR_SUCCESS;
 }
 
+// A title may read what another title left, such as the saves of the game before it, and never
+// change it. The host still can, through IContentManager.
+bool IsRefusedChange(const kernel::XCONTENT_AGGREGATE_DATA& content_data) {
+  return CurrentXAM().GetContentManager().IsOtherTitle(content_data.title_id);
+}
+
 enum class DispositionState : u8 { kUnknown = 0, kCreate = 1, kOpen = 2 };
 
 u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
@@ -173,7 +179,8 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
           REXXAM_DEBUG("XamContentCreate: closed the open {} before recreating it", root_name);
         }
         if (content_manager->HasContent(xuid, content_data) &&
-            !content_manager->DeleteContent(xuid, content_data)) {
+            (IsRefusedChange(content_data) ||
+             !content_manager->DeleteContent(xuid, content_data))) {
           result = kernel::X_ERROR_ACCESS_DENIED;
           break;
         }
@@ -203,7 +210,8 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
           if (content_manager->CloseContent(root_name)) {
             REXXAM_DEBUG("XamContentCreate: closed the open {} before truncating it", root_name);
           }
-          if (!content_manager->DeleteContent(xuid, content_data)) {
+          if (IsRefusedChange(content_data) ||
+              !content_manager->DeleteContent(xuid, content_data)) {
             result = kernel::X_ERROR_ACCESS_DENIED;
           } else {
             disposition = DispositionState::kCreate;
@@ -216,7 +224,12 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
     }
 
     u32 content_license = 0;
-    if (disposition == DispositionState::kCreate) {
+    if (disposition == DispositionState::kCreate && IsRefusedChange(content_data)) {
+      REXXAM_WARN("XamContentCreate: {} is content of another title and is not created",
+                  content_data.GetFileName());
+      disposition = DispositionState::kUnknown;
+      result = kernel::X_ERROR_ACCESS_DENIED;
+    } else if (disposition == DispositionState::kCreate) {
       result = kernel::ToXResult(content_manager->CreateContent(root_name, xuid, content_data));
       if (result == kernel::X_ERROR_SUCCESS) {
         if (auto written = content_manager->WriteContentHeaderFile(xuid, content_data); !written) {
@@ -441,8 +454,10 @@ u32 XamContentDeleteInternal_entry(MappedVoid content_data_ptr, MappedVoid overl
   kernel::XCONTENT_AGGREGATE_DATA content_data =
       *content_data_ptr.As<kernel::XCONTENT_AGGREGATE_DATA*>();
 
-  auto result =
-      kernel::ToXResult(CurrentXAM().GetContentManager().DeleteContent(xuid, content_data));
+  const kernel::X_RESULT result =
+      IsRefusedChange(content_data)
+          ? kernel::X_ERROR_ACCESS_DENIED
+          : kernel::ToXResult(CurrentXAM().GetContentManager().DeleteContent(xuid, content_data));
 
   if (overlapped_ptr) {
     CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr.GetGuestAddress(),

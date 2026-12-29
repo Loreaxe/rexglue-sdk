@@ -138,6 +138,8 @@ class ContentManager final : public rex::xam::IContentManager {
   std::vector<kernel::XCONTENT_AGGREGATE_DATA> ListContent(u32 device_id, u64 xuid,
                                                            rex::kernel::XContentType content_type,
                                                            u32 title_id = 0xFFFFFFFF) override;
+  /** Reports whether content belongs to a title that is not the running one. */
+  bool IsOtherTitle(u32 title_id) const;
   void SetListingFilter(std::function<bool(const std::filesystem::path&)> omit) override;
   bool HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) override;
   [[nodiscard]] Result<void> CreateContent(std::string_view root_name, u64 xuid,
@@ -226,7 +228,6 @@ class ContentManager final : public rex::xam::IContentManager {
   bool IsInstalling(const std::filesystem::path& install_path) const;
   void WaitForInstall(const std::filesystem::path& install_path) const;
   void WaitForInstalls() const;
-  bool IsOtherTitle(u32 title_id) const;
   Result<void> FinishPackage(std::unique_ptr<ContentPackage> package);
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
