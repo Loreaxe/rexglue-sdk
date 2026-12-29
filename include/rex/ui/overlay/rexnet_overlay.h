@@ -1,6 +1,6 @@
 /**
  * @file        rex/ui/overlay/rexnet_overlay.h
- * @brief       Basic ImGui overlay for the RexNet netplay module (F6).
+ * @brief       What the RexNet overlay shows and what it can ask for.
  *
  * @copyright   Copyright (c) 2026 Ryan Fisher <ryanfisher099@gmail.com>
  *              All rights reserved.
@@ -8,20 +8,17 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  *
- * The UI layer sits below the kernel shim that owns the RexNet instance, so
- * this overlay reads a snapshot through a registered provider and issues
- * actions through registered callbacks (the same observer pattern used for
- * the log sink / achievement callbacks). The rexnet module installs both at
- * startup; when nothing is registered the overlay shows an inactive state.
+ * The UI module does not link the module that runs RexNet. The overlay asks
+ * for IRexNetPanel instead, which the XAM module serves when it is built with
+ * RexNet. A project's own menu can use the same interface.
  */
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <vector>
 
-#include <rex/ui/imgui_dialog.h>
+#include <rex/module.h>
 
 namespace rex::ui {
 
@@ -33,9 +30,9 @@ struct RexNetOverlayStatus {
   // AutoNAT. Hand one to a peer for a manual direct connect. Empty until a
   // reachable address is confirmed (e.g. router has UPnP off).
   std::vector<std::string> public_endpoints;
-  // System Link routing (rexnet_syslink). false = LAN only (real network, the
+  // System Link routing (rexnet.syslink). false = LAN only (real network, the
   // default); true = broadcasts route over RexNet so a LAN-only title plays
-  // over the internet. Mirrored so the UI toggle reflects the live cvar.
+  // over the internet. Mirrored so the UI toggle reflects the live setting.
   bool syslink_over_wan = false;
   uint32_t friend_count = 0;
   bool session_active = false;
@@ -60,7 +57,7 @@ struct RexNetOverlayStatus {
 
   std::string display_name;  // local self-asserted name (may be empty)
 
-  // All action callbacks are keyed by the base58 peer id.
+  // Every action names a peer by its base58 id.
   struct Friend {
     std::string peer_id;
     std::string name;  // presence display name; empty until seen
@@ -83,50 +80,42 @@ struct RexNetOverlayStatus {
   std::vector<Invite> invites;
 };
 
-using RexNetStatusProvider = std::function<RexNetOverlayStatus()>;
+/** The state of RexNet for a menu, and the actions a menu offers. Any thread. */
+REX_DECLARE_INTERFACE(IRexNetPanel, 1)
+  /** Returns the current state. It is inactive while RexNet does not run. */
+  virtual RexNetOverlayStatus GetStatus() = 0;
 
-struct RexNetOverlayActions {
-  std::function<void(const std::string& multiaddr)> connect_manual;
-  // Set the local display name (applied live, persisted, re-renders the
-  // friend code).
-  std::function<void(const std::string& name)> set_display_name;
-  // Returns false if the peer id fails to parse (overlay shows an error).
-  std::function<bool(const std::string& peer_id)> send_friend_request;
-  std::function<void(const std::string& peer_id)> accept_friend_request;
-  std::function<void(const std::string& peer_id)> dismiss_friend_request;
-  std::function<void(const std::string& peer_id)> remove_friend;
-  // Invite a friend to the current session (no-op when none is active).
-  std::function<void(const std::string& peer_id)> invite_friend;
-  std::function<void(const std::string& peer_id)> accept_invite;
-  std::function<void(const std::string& peer_id)> decline_invite;
-  // Flip System Link routing live. over_wan=true redirects broadcasts over
-  // RexNet (and enables the shard that carries them); false restores LAN-only.
-  std::function<void(bool over_wan)> set_syslink;
-};
+  /** Dials an address the player pasted, host:port or a full multiaddr. */
+  virtual void ConnectManual(const std::string& multiaddr) = 0;
 
-// Installed by the rexnet module (no-op to clear). Thread-safe to call once
-// at startup; the overlay reads on the UI thread.
-void SetRexNetStatusProvider(RexNetStatusProvider provider);
-void SetRexNetOverlayActions(RexNetOverlayActions actions);
+  /** Sets the local display name. It is stored, and changes the friend code. */
+  virtual void SetDisplayName(const std::string& name) = 0;
 
-// Snapshot via the registered provider (inactive status if none). Usable by
-// the overlay, console commands, or tests.
-RexNetOverlayStatus QueryRexNetStatus();
+  /**
+   * Asks a player to be friends.
+   *
+   * @param code A friend code or a peer id.
+   * @return False when the text is neither.
+   */
+  virtual bool SendFriendRequest(const std::string& code) = 0;
 
-class RexNetOverlayDialog : public ImGuiDialog {
- public:
-  explicit RexNetOverlayDialog(ImGuiDrawer* imgui_drawer);
-  ~RexNetOverlayDialog() override;
+  virtual void AcceptFriendRequest(const std::string& peer_id) = 0;
+  virtual void DismissFriendRequest(const std::string& peer_id) = 0;
+  virtual void RemoveFriend(const std::string& peer_id) = 0;
 
- protected:
-  void OnDraw(ImGuiIO& io) override;
+  /** Invites a friend to the current session. Without a session it does nothing. */
+  virtual void InviteFriend(const std::string& peer_id) = 0;
 
- private:
-  char connect_buf_[256] = {};
-  char add_friend_buf_[128] = {};  // fits a named REXN code or base58 id
-  bool add_friend_error_ = false;
-  char name_buf_[25] = {};  // 24 chars + NUL
-  bool name_seeded_ = false;
+  virtual void AcceptInvite(const std::string& peer_id) = 0;
+  virtual void DeclineInvite(const std::string& peer_id) = 0;
+
+  /**
+   * Switches where System Link goes, while the title runs.
+   *
+   * @param over_wan True for RexNet, and the shard that carries it is enabled. False for the
+   *        local network only.
+   */
+  virtual void SetSyslink(bool over_wan) = 0;
 };
 
 }  // namespace rex::ui

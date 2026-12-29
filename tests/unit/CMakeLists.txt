@@ -132,6 +132,10 @@ target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
                      REX_BUILDING_UI REX_BUILDING_APU
 )
+if (REXGLUE_ENABLE_REXNET)
+  target_link_libraries(unit_tests PRIVATE rexnet)
+  target_compile_definitions(unit_tests PRIVATE REXGLUE_ENABLE_REXNET=1)
+endif ()
 if (WIN32)
   target_link_libraries(unit_tests PRIVATE ws2_32 winmm)
 endif ()

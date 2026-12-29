@@ -1,6 +1,6 @@
 /**
  * @file        ui/overlay/rexnet_overlay.cpp
- * @brief       RexNet overlay implementation. See rexnet_overlay.h.
+ * @brief       The RexNet overlay (F6).
  *
  * @copyright   Copyright (c) 2026 Ryan Fisher <ryanfisher099@gmail.com>
  *              All rights reserved.
@@ -8,69 +8,42 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  */
-#include <rex/ui/overlay/rexnet_overlay.h>
+#include "ui/overlay/rexnet_overlay_dialog.h"
 
 #include <cstring>
-#include <mutex>
 
 #include <imgui.h>
 
+#include <rex/ui/overlay/rexnet_overlay.h>
+#include <rex/ui/style.h>
+
+#include "ui/overlay/overlay_context.h"
+
 namespace rex::ui {
 
-namespace {
-std::mutex g_mutex;
-RexNetStatusProvider g_provider;
-RexNetOverlayActions g_actions;
-}  // namespace
+RexNetOverlayDialog::RexNetOverlayDialog(const ModuleOverlayContext& context) : context_(context) {}
 
-void SetRexNetStatusProvider(RexNetStatusProvider provider) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_provider = std::move(provider);
-}
-
-void SetRexNetOverlayActions(RexNetOverlayActions actions) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_actions = std::move(actions);
-}
-
-RexNetOverlayStatus QueryRexNetStatus() {
-  RexNetStatusProvider provider;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    provider = g_provider;
-  }
-  return provider ? provider() : RexNetOverlayStatus{};
-}
-
-RexNetOverlayDialog::RexNetOverlayDialog(ImGuiDrawer* imgui_drawer) : ImGuiDialog(imgui_drawer) {}
 RexNetOverlayDialog::~RexNetOverlayDialog() = default;
 
-void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
-  RexNetStatusProvider provider;
-  RexNetOverlayActions actions;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    provider = g_provider;
-    actions = g_actions;
-  }
+bool RexNetOverlayDialog::Draw(ImGuiIO& /*io*/) {
+  IRexNetPanel* panel = REX_INTERFACE(IRexNetPanel);
 
   ImGui::SetNextWindowSize(ImVec2(460, 560), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowBgAlpha(0.85f);
+  ImGui::SetNextWindowBgAlpha(context_.base.ui.GetStyle().metrics.window_alpha.hud);
   if (!ImGui::Begin("RexNet##rexnet", nullptr, ImGuiWindowFlags_NoCollapse)) {
     ImGui::End();
-    return;
+    return true;
   }
 
-  RexNetOverlayStatus status = provider ? provider() : RexNetOverlayStatus{};
+  RexNetOverlayStatus status = panel ? panel->GetStatus() : RexNetOverlayStatus{};
 
   if (!status.active) {
     ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "RexNet is not active.");
     ImGui::TextWrapped(
-        "The module starts on the first XNetStartup from guest code (or when "
-        "a title initializes networking). Identity and peers appear here once "
-        "it is up.");
+        "RexNet starts when the title starts its network. Identity and peers "
+        "appear here once it is up.");
     ImGui::End();
-    return;
+    return true;
   }
 
   ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Active");
@@ -87,15 +60,8 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
   const bool name_submit = ImGui::InputText("##displayname", name_buf_, sizeof(name_buf_),
                                             ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  const bool can_save_name = actions.set_display_name != nullptr;
-  if (!can_save_name) {
-    ImGui::BeginDisabled();
-  }
-  if ((ImGui::Button("Save##name") || name_submit) && can_save_name) {
-    actions.set_display_name(name_buf_);
-  }
-  if (!can_save_name) {
-    ImGui::EndDisabled();
+  if (ImGui::Button("Save##name") || name_submit) {
+    panel->SetDisplayName(name_buf_);
   }
 
   if (!status.friend_code.empty()) {
@@ -156,12 +122,12 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
       if (!request.note.empty()) {
         ImGui::TextDisabled("\"%s\"", request.note.c_str());
       }
-      if (ImGui::SmallButton("Accept") && actions.accept_friend_request) {
-        actions.accept_friend_request(request.peer_id);
+      if (ImGui::SmallButton("Accept")) {
+        panel->AcceptFriendRequest(request.peer_id);
       }
       ImGui::SameLine();
-      if (ImGui::SmallButton("Dismiss") && actions.dismiss_friend_request) {
-        actions.dismiss_friend_request(request.peer_id);
+      if (ImGui::SmallButton("Dismiss")) {
+        panel->DismissFriendRequest(request.peer_id);
       }
       ImGui::PopID();
     }
@@ -179,12 +145,12 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
       } else {
         ImGui::TextWrapped("%s (title %08X)", invite.peer_id.c_str(), invite.title_id);
       }
-      if (ImGui::SmallButton("Accept") && actions.accept_invite) {
-        actions.accept_invite(invite.peer_id);
+      if (ImGui::SmallButton("Accept")) {
+        panel->AcceptInvite(invite.peer_id);
       }
       ImGui::SameLine();
-      if (ImGui::SmallButton("Decline") && actions.decline_invite) {
-        actions.decline_invite(invite.peer_id);
+      if (ImGui::SmallButton("Decline")) {
+        panel->DeclineInvite(invite.peer_id);
       }
       ImGui::PopID();
     }
@@ -196,7 +162,7 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
       ImGui::BeginTable("##friends", 3,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                         ImVec2(0, 110))) {
-    ImGui::TableSetupColumn("Name", ImGuiTableFlags_None);
+    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_None);
     ImGui::TableSetupColumn("Status");
     ImGui::TableSetupColumn("##actions");
     ImGui::TableHeadersRow();
@@ -219,19 +185,19 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
         ImGui::TextUnformatted(friend_info.online ? "online" : "offline");
       }
       ImGui::TableNextColumn();
-      const bool can_invite = status.session_active && friend_info.online && actions.invite_friend;
+      const bool can_invite = status.session_active && friend_info.online;
       if (!can_invite) {
         ImGui::BeginDisabled();
       }
       if (ImGui::SmallButton("Invite") && can_invite) {
-        actions.invite_friend(friend_info.peer_id);
+        panel->InviteFriend(friend_info.peer_id);
       }
       if (!can_invite) {
         ImGui::EndDisabled();
       }
       ImGui::SameLine();
-      if (ImGui::SmallButton("Remove") && actions.remove_friend) {
-        actions.remove_friend(friend_info.peer_id);
+      if (ImGui::SmallButton("Remove")) {
+        panel->RemoveFriend(friend_info.peer_id);
       }
       ImGui::PopID();
     }
@@ -243,12 +209,12 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
   const bool add_submit = ImGui::InputText("##addfriend", add_friend_buf_, sizeof(add_friend_buf_),
                                            ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  const bool can_add = actions.send_friend_request && add_friend_buf_[0] != '\0';
+  const bool can_add = add_friend_buf_[0] != '\0';
   if (!can_add) {
     ImGui::BeginDisabled();
   }
   if ((ImGui::Button("Add") || add_submit) && can_add) {
-    add_friend_error_ = !actions.send_friend_request(add_friend_buf_);
+    add_friend_error_ = !panel->SendFriendRequest(add_friend_buf_);
     if (!add_friend_error_) {
       add_friend_buf_[0] = '\0';
     }
@@ -322,9 +288,7 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
   // gains internet play. Enabling WAN turns on the shard that carries it.
   bool lan_only = !status.syslink_over_wan;
   if (ImGui::Checkbox("System Link: LAN only", &lan_only)) {
-    if (actions.set_syslink) {
-      actions.set_syslink(/*over_wan=*/!lan_only);
-    }
+    panel->SetSyslink(/*over_wan=*/!lan_only);
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
@@ -340,12 +304,12 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
                                                sizeof(connect_buf_),
                                                ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  const bool can_connect = actions.connect_manual && connect_buf_[0] != '\0';
+  const bool can_connect = connect_buf_[0] != '\0';
   if (!can_connect) {
     ImGui::BeginDisabled();
   }
   if ((ImGui::Button("Connect") || submit) && can_connect) {
-    actions.connect_manual(connect_buf_);
+    panel->ConnectManual(connect_buf_);
     connect_buf_[0] = '\0';
   }
   if (!can_connect) {
@@ -353,6 +317,7 @@ void RexNetOverlayDialog::OnDraw(ImGuiIO& /*io*/) {
   }
 
   ImGui::End();
+  return true;
 }
 
 }  // namespace rex::ui

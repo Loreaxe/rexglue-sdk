@@ -47,7 +47,7 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | Library | Serves | Requires |
 |---|---|---|
 | `rexfilesystem` | `IFileSystemFactory` | `ILogger` |
-| `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports` | `ISettingsRegistry`, `ILogger` |
+| `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports`, and `IRexNetPanel` when built with `REXGLUE_ENABLE_REXNET` | `ISettingsRegistry`, `ILogger` |
 | `rexxbdm` | `IXBDMExports` | none |
 | `rexkernel` | `IKernelControl`, `ICoreUnload`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
 | `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |

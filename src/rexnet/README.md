@@ -34,9 +34,10 @@ NATs still need testing from an open network.
 
 1. **P2P core proof** — done (loopback/LAN; open-network NAT runs pending).
 2. **FFI + runtime integration** — done: first `XNetStartup` lazily creates
-   the shared instance (refcounted, torn down on last `XNetCleanup`; see
-   `xam/xam_net.cpp`), a ~60 Hz pump thread drains events. Cvars: `rexnet`,
-   `rexnet_display_name`, `rexnet_bootstrap` (`amino`/`none`/multiaddr list).
+   the shared instance (refcounted, torn down on last `XNetCleanup` and when
+   the title ends; see `src/xam/rexnet_glue.cpp`), a ~60 Hz pump thread
+   drains events. Settings: `rexnet.enabled`,
+   `rexnet.display_name`, `rexnet.bootstrap` (`amino`/`none`/multiaddr list).
 3. **Second-socket game plane** — core done: §8.4 punch (offer/answer over
    `/rexnet/punch/1.0.0`, nonce'd probes on the dedicated UDP socket),
    core-owned virtual-IP allocation (`PeerConnected` carries the vip), and
@@ -47,12 +48,12 @@ NATs still need testing from an open network.
    datagram over loopback. Game-plane encryption (§6.1) and the tunnel
    fallback (§14) followed; the hot path now runs off the swarm loop
    (`core/src/game_plane.rs`) and the pump is event-woken (§6).
-4. **XAM shim** — XNet layer done (`xam/xam_net.cpp`): XNADDR synthesis
+4. **XAM shim** — XNet layer done (`src/xam/xam_net.cpp`): XNADDR synthesis
    (vip + abOnline peer key), `XNetXnAddrToInAddr`/`InAddrToXnAddr`,
    `XNetConnect`/`XNetGetConnectStatus` (XRNM-load-bearing, auto-punch on
    connect), guest `sendto` to 10.77.0.0/16 routed through the game plane
-   (`XSocket::SendTo`), inbound datagrams queued to the bound guest socket
-   (`XSocket::QueuePacket` + queue-aware `recvfrom`/`select`), Qos
+   (`SocketObject::SendTo`), inbound datagrams queued to the bound guest socket
+   (`src/xam/virtual_network.h` + queue-aware `recvfrom`/`select`), Qos
    listen/lookup success paths, key functions as no-ops, XNotify sink
    plumbed to `BroadcastNotification`. Verified: two-instance
    connect-status-datagram loop through the exact shim API.
@@ -68,7 +69,7 @@ NATs still need testing from an open network.
    Shim: `XGISessionCreate` allocates the 128-bit session id, fills real
    `XSESSION_INFO` (host XNADDR + XNKID/XNKEY) and nonce; Delete unpublishes.
    `XamUser*` now reports a stable identity-derived XUID + the
-   `rexnet_display_name`. Verified: host/search/descriptor round trip.
+   `rexnet.display_name`. Verified: host/search/descriptor round trip.
    `XSessionSearch`/`-Ex` now complete asynchronously: apps can defer
    XMsg overlappeds (new `App::DispatchMessageAsync` hook), and XGI runs
    the DHT search on the dispatch thread with a bounded wait, marshalling
@@ -97,25 +98,20 @@ NATs still need testing from an open network.
      engine start; `GetFriends`/`SnapshotFriends` with presence join).
    - Friends enumerator (`xam_friends.cpp`): guest `XONLINE_FRIEND`
      marshalling into an `XamEnumerate`-able handle. Two entry points: the
-     `XFriendsCreateEnumerator` export, and XLiveBase msg 0x58020 — Fable 2
-     never imports the export; the XDK's title-side stub (0x82CFFAB0) is
-     statically linked and marshals a CArgumentList through
-     `XMsgInProcessCall(0xFC, 0x58020, ...)` (both paths share
-     `xeXFriendsCreateEnumerator`). Record layout verified against the
-     title's walker (`NLivePresence::ConnectToFriend`, 0x822FA988): stride
+     `XFriendsCreateEnumerator` export, and XLiveBase msg 0x58020 — a title
+     that never imports the export has the XDK's own stub linked in, which
+     marshals a CArgumentList through `XMsgInProcessCall(0xFC, 0x58020, ...)`
+     (both paths share one function). Record layout verified against a
+     title's own walker of the list: stride
      0xC4, state 0x18, session XNKID 0x1C, title id 0x24 (early-360 XDK
-     layout), guarded by offset static_asserts. Remaining: presence doesn't
-     carry the friend's session XNKID yet, so JOINABLE stays clear and
-     join-from-friends-list is inert — joining flows through invites.
+     layout), guarded by offset static_asserts. A friend who hosts states the
+     session id in presence, which sets JOINABLE and the XNKID.
 8. **F6 diagnostics overlay** — an ImGui overlay (toggle **F6**, alongside
    F3 debug / F4 settings / F7 achievements) showing identity (base58 peer
    id), session state, and a live peer table (virtual IP / status / name),
-   plus a manual-connect multiaddr box (§4 floor). The UI layer sits below
-   the shim, so it reads through a provider/action registry
-   (`rex/ui/overlay/rexnet_overlay.h`) that the rexnet module installs at
-   `InitializeShared` — no rexui→kernel dependency, no duplicated singleton
-   (both are OBJECT libs folded once into rexruntime). Data path verified
-   headless (`QueryRexNetStatus` returns live identity + peer table).
+   plus a manual-connect multiaddr box (§4 floor). The UI module does not
+   link the shim, so the overlay asks for `rex::ui::IRexNetPanel`
+   (`rex/ui/overlay/rexnet_overlay.h`), which the XAM module serves.
    Social surface: friends table (presence name, online/in-game, Invite +
    Remove), pending friend requests and session invites with Accept/
    Dismiss/Decline, and an add-friend box (backed by the
@@ -130,7 +126,7 @@ NATs still need testing from an open network.
    (`friend_names.txt`), as does the name carried in friend requests.
    The overlay's display-name box renames live (`rexnet_set_display_name`
    re-pushes presence; persisted to `display_name.txt`, which wins over
-   the `rexnet_display_name` cvar at startup), and friends' Status shows
+   the `rexnet.display_name` setting at startup), and friends' Status shows
    the advertised game name (reserved presence rich KV 0xFF00 fed from
    the title's XDBF) instead of a raw title id.
 

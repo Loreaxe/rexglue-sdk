@@ -404,6 +404,22 @@ This setting exists while the `rexxam` SDK module is connected. Declared by `Net
 |---|---|---|---|---|
 | `net.open_ports` | `bool` | `false` | not saved | Other machines can reach the ports that the game opens. When false, the game binds and listens on the loopback address only. |
 
+### rexnet
+
+These settings exist while the `rexxam` SDK module is connected, in an SDK built with `REXGLUE_ENABLE_REXNET`. Declared by `RexNetSettings`, which `rexxam` adds to the registry in `Connect`. RexNet reads them when the game starts its network, except `rexnet.syslink`, which it reads on each use.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `rexnet.enabled` | `bool` | `true` |  | Play over RexNet, which connects the players directly. |
+| `rexnet.display_name` | `string` | `""` |  | Name shown to friends, at most 32 bytes. A name set in the overlay wins. |
+| `rexnet.bootstrap` | `string` | `"amino"` |  | First contacts of the peer search: `amino` for the public IPFS set, `none`, or multiaddrs separated by commas. |
+| `rexnet.syslink` | `bool` | `false` |  | Carry System Link over RexNet instead of the local network. |
+| `rexnet.force_tunnel` | `bool` | `false` | not saved, debug only | Skip the direct connection and send game traffic over the control connection. |
+| `rexnet.listen_port` | `u32` | `0` | 0 to 65535 | Port of the control connection, 0 for any free one. |
+| `rexnet.game_port` | `u32` | `0` | 0 to 65535 | UDP port of the game traffic, 0 for any free one. |
+| `rexnet.connect` | `string` | `""` |  | Players to connect to when the network starts, as `host:port` or multiaddrs separated by commas. |
+| `rexnet.idle_wait_ms` | `u32` | `0` | 0 to 1000, debug only | Longest sleep of the network threads while nothing happens in milliseconds, 0 for the default. |
+
 ### title
 
 These settings exist while the `rexkernel` SDK module is connected. Declared by `TitlePaths`, which `rexkernel` adds to the registry in `Connect`. Five of them have an older [command line option](#command-line-options).
@@ -456,6 +472,7 @@ These are the four standard overlays.
 | `ui.bind.console` | `string` | `"Backtick"` |  | Toggles the console overlay. |
 | `ui.bind.settings` | `string` | `"F4"` |  | Toggles the settings overlay. |
 | `ui.bind.achievements` | `string` | `"F7"` |  | Toggles the achievements overlay. |
+| `ui.bind.rexnet` | `string` | `"F6"` |  | Toggles the RexNet overlay, in an SDK built with `REXGLUE_ENABLE_REXNET`. |
 
 ### ui.sdl
 

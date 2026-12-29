@@ -40,6 +40,9 @@ constexpr rex::ui::OverlayConfig kStandardOverlayEntries[] = {
     {"console", {VirtualKey::kOem3}, nullptr},
     {"settings", {VirtualKey::kF4}, nullptr},
     {"achievements", {VirtualKey::kF7}, nullptr},
+#if REXGLUE_ENABLE_REXNET
+    {"rexnet", {VirtualKey::kF6}, nullptr},
+#endif
 };
 
 void LogMessage(MessageType type, std::string_view title, std::string_view body) {

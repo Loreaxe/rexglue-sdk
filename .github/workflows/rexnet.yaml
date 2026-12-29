@@ -9,16 +9,16 @@ on:
     paths:
       - 'src/rexnet/**'
       - 'include/rex/net/**'
-      - 'src/system/xsocket.cpp'
-      - 'src/kernel/xam/**'
+      - 'src/xam/**'
+      - 'src/ui/overlay/rexnet_overlay*'
       - 'cmake/rex_rust.cmake'
       - '.github/workflows/rexnet.yaml'
   pull_request:
     paths:
       - 'src/rexnet/**'
       - 'include/rex/net/**'
-      - 'src/system/xsocket.cpp'
-      - 'src/kernel/xam/**'
+      - 'src/xam/**'
+      - 'src/ui/overlay/rexnet_overlay*'
       - 'cmake/rex_rust.cmake'
       - '.github/workflows/rexnet.yaml'
 
@@ -112,7 +112,7 @@ jobs:
         run: cmake --build out/build/linux-amd64 --config Debug --target unit_tests --parallel
 
       - name: RexNet unit tests
-        run: out/linux-amd64/Debug/unit_tests "[pseudonym],[virtual_ip]"
+        run: out/linux-amd64/Debug/unit_tests "[net]"
 
       - name: FFI header matches src/ffi.rs
         run: git diff --exit-code -- include/rex/net/rexnet_ffi.h

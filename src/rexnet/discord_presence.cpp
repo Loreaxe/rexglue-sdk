@@ -19,8 +19,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "rex/logging.h"
-#include "rex/net/rexnet.h"
+#include <rex/net/rexnet.h>
+
+#include "rexnet/log.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -35,8 +36,8 @@
 namespace rex::net {
 namespace {
 
-#define DISCORD_INFO(...) REXLOG_CAT_INFO(::rex::log::net(), __VA_ARGS__)
-#define DISCORD_DEBUG(...) REXLOG_CAT_DEBUG(::rex::log::net(), __VA_ARGS__)
+#define DISCORD_INFO(...) REXNET_INFO(__VA_ARGS__)
+#define DISCORD_DEBUG(...) REXNET_DEBUG(__VA_ARGS__)
 /// Info the first time, debug after, until `flag` is cleared again.
 #define DISCORD_INFO_ONCE(flag, ...) \
   do {                               \

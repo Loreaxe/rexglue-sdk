@@ -221,13 +221,13 @@ else ()
   )
 endif ()
 # RexNet control-plane staticlib (Rust, built via corrosion). It is absorbed
-# into rexruntime's shared library and is deliberately NOT part of the exported
-# target set -- consumers linking rex::runtime already have its symbols (see
-# src/kernel/CMakeLists.txt). Ship the compiled archive alongside the other SDK
+# into rexxam's shared library and is deliberately NOT part of the exported
+# target set -- consumers linking rex::xam already have its symbols (see
+# src/xam/CMakeLists.txt). Ship the compiled archive alongside the other SDK
 # libs anyway so the installed lib dir is a complete set for static/relink use.
 #
 # corrosion does not apply CMAKE_DEBUG_POSTFIX to its cargo byproduct, so rename
-# per configuration to match the rexruntimed / rexruntimerd naming used by the
+# per configuration to match the rexxamd / rexxamrd naming used by the
 # rest of the SDK (and to keep multi-config installs from colliding on one name).
 #
 # corrosion_import_crate() exposes the linkable crate as an INTERFACE library

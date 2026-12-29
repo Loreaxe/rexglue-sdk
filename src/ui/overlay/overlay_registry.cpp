@@ -10,6 +10,9 @@
 #include "ui/overlay/console_overlay.h"
 #include "ui/overlay/debug_overlay.h"
 #include "ui/overlay/settings_overlay.h"
+#if REXGLUE_ENABLE_REXNET
+#include "ui/overlay/rexnet_overlay_dialog.h"
+#endif
 #include "ui/overlay/overlay_context.h"
 
 namespace rex::ui {
@@ -33,6 +36,9 @@ constexpr StandardEntry kStandardFactories[] = {
     {"console", &BuildStandard<ConsoleOverlayDialog>},
     {"settings", &BuildStandard<SettingsOverlayDialog>},
     {"achievements", &BuildStandard<AchievementsOverlayDialog>},
+#if REXGLUE_ENABLE_REXNET
+    {"rexnet", &BuildStandard<RexNetOverlayDialog>},
+#endif
 };
 
 }  // namespace

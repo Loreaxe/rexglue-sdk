@@ -31,26 +31,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "rex/cvar.h"
-#include "rex/logging.h"
-#include "rex/net/discord_presence.h"
-#include "rex/net/rexnet_ffi.h"
-#include "rex/net/virtual_ip.h"
-
-REXCVAR_DECLARE(bool, rexnet);
-REXCVAR_DECLARE(std::string, rexnet_display_name);
-REXCVAR_DECLARE(std::string, rexnet_bootstrap);
-REXCVAR_DECLARE(bool, rexnet_force_tunnel);
-REXCVAR_DECLARE(uint32_t, rexnet_listen_port);
-REXCVAR_DECLARE(uint32_t, rexnet_game_port);
-REXCVAR_DECLARE(bool, rexnet_syslink);
-
-REXLOG_DEFINE_CATEGORY(net)
-#define REXNET_TRACE(...) REXLOG_CAT_TRACE(::rex::log::net(), __VA_ARGS__)
-#define REXNET_DEBUG(...) REXLOG_CAT_DEBUG(::rex::log::net(), __VA_ARGS__)
-#define REXNET_INFO(...) REXLOG_CAT_INFO(::rex::log::net(), __VA_ARGS__)
-#define REXNET_WARN(...) REXLOG_CAT_WARN(::rex::log::net(), __VA_ARGS__)
-#define REXNET_ERROR(...) REXLOG_CAT_ERROR(::rex::log::net(), __VA_ARGS__)
+#include <rex/net/discord_presence.h>
+#include <rex/net/rexnet_ffi.h>
+#include <rex/net/virtual_ip.h>
+#include <rex/platform.h>
 
 namespace rex::net {
 
@@ -77,6 +61,14 @@ struct RexNetOptions {
   uint16_t listen_port = 0;
   /// Fixed game-plane UDP port; 0 = ephemeral.
   uint16_t game_port = 0;
+  /// How long the core's event threads may sleep while nothing happens, in
+  /// milliseconds; 0 = the core's own default.
+  uint32_t idle_wait_ms = 0;
+  /// Whether the player wants System Link carried over RexNet. Asked on each
+  /// use, so the switch works while the title runs. Empty = no.
+  std::function<bool()> syslink;
+  /// Stores the player's System Link switch. Empty = the switch is fixed.
+  std::function<void(bool)> set_syslink;
   /// Drain rexnet-core events on a dedicated ~60 Hz thread. The runtime
   /// library does not own the frame loop, so this is the default; callers
   /// that want to drive Pump() themselves can turn it off.
@@ -106,16 +98,15 @@ constexpr uint32_t kXNotifyLiveConnectionChanged = 0x02000001;
 constexpr uint32_t kXNotifyLiveInviteAccepted = 0x02000002;
 constexpr uint32_t kXNotifyFriendsPresenceChanged = 0x04000001;
 /// XN_LIVE_CONNECTIONCHANGED payload: XONLINE_S_LOGON_CONNECTION_ESTABLISHED.
-/// Exact value the guest compares against (Fable 2 gates Live presence on
-/// it: sub_822CAD38 cmp 0x1510F0). Getting this wrong makes the title read
-/// the event as connection-lost and never enable presence.
+/// Titles compare against this exact value. Any other one reads as a lost
+/// connection, and the title never enables presence.
 constexpr uint32_t kXOnlineLogonConnectionEstablished = 0x001510F0;
 
 /// Reserved presence rich-KV keys (game config mappings use guest context
 /// ids; this range is module-internal). kRichKeyTitleName carries the
 /// advertised game name; kRichKeySessionId the host's 16-byte session id
 /// while one is active — the friends-enumerator JOINABLE/sessionID source
-/// that drives join-in-progress UIs (Fable 2 orbs).
+/// that drives join-in-progress UIs.
 constexpr uint16_t kRichKeyTitleName = 0xFF00;
 constexpr uint16_t kRichKeySessionId = 0xFF01;
 /// kRichKeyPlayerStatus: a short string the player states about themselves ("looking for
@@ -123,6 +114,10 @@ constexpr uint16_t kRichKeySessionId = 0xFF01;
 /// greeting a game sends to everyone who sees its presence, new each time its sequence moves.
 constexpr uint16_t kRichKeyPlayerStatus = 0xFF02;
 constexpr uint16_t kRichKeyPlayerSignal = 0xFF03;
+/// The keys RexNet writes itself. A title states its own values under any
+/// other key (SetRichValue).
+constexpr uint16_t kRichKeyModuleFirst = kRichKeyTitleName;
+constexpr uint16_t kRichKeyModuleLast = kRichKeyPlayerSignal;
 
 /// Per-game configuration (design spec §11.1). Everything derivable at
 /// runtime (title id, ports) stays out; only genuinely per-game knowledge
@@ -136,8 +131,8 @@ struct GameConfig {
   /// Title id to advertise in presence/friend records instead of the XEX
   /// header's (0 = use the header id). Xbox Live grouped SKUs (retail /
   /// GOTY / episodic) under one identity, and titles hardcode that id
-  /// when checking friend records — Fable 2's episodic XEX runs as
-  /// 0x4D5307F1 but its join code checks for retail 0x4D530910.
+  /// when checking friend records: an episodic XEX may run under one id
+  /// while its join code checks for the retail one.
   uint32_t advertised_title_id = 0;
 
   /// Ambient title shard, §17.3/§17.5. Opt-in: a title that has no use for
@@ -154,9 +149,8 @@ struct GameConfig {
   uint16_t shard_cap = 0;
   /// Surface shard members through the XFriends enumerator, so a title
   /// whose player-visible UI is friend-driven shows ambient players too.
-  /// This is how Fable 2's passive orbs get populated -- its orb list is
-  /// built from XONLINE_FRIEND records, so shard members are invisible
-  /// without it. Opt-in: it puts non-friends in a list the XDK names
+  /// Such a title builds its list from XONLINE_FRIEND records, so shard
+  /// members are invisible without it. Opt-in: it puts non-friends in a list the XDK names
   /// "friends", which not every title will want.
   bool shard_surface_as_friends = false;
 
@@ -179,7 +173,7 @@ struct GameConfig {
   std::vector<RichMapping> presence_rich;
 };
 
-class RexNet {
+class REX_XAM_API RexNet {
  public:
   /// Default virtual IP reported in our own XNADDR before we are on a
   /// shard's subnet: 10.77.255.254, inside the reserved /24 (§17.3.5).
@@ -226,6 +220,36 @@ class RexNet {
   void StreamSend(uint64_t stream_id, const void* data, uint32_t len);
   void StreamClose(uint64_t stream_id);
 
+  // --- Ports that belong to the host, not to the guest ----------------
+  //
+  // A host program can talk to the same program on a peer's machine over
+  // RexNet. A reserved port is taken before any guest socket sees it, so the
+  // guest cannot bind over it. Handlers run on the pump thread, without a
+  // lock held. An empty handler releases the port.
+
+  /// Receives the datagrams sent to a reserved port.
+  using MessageSink = std::function<void(uint32_t src_vip, uint16_t src_port, const uint8_t* data,
+                                         uint32_t len)>;
+  void ReserveMessagePort(uint16_t port, MessageSink sink);
+
+  /// The connections of a reserved stream port, inbound and outbound.
+  struct StreamHandlers {
+    /// A peer connected. Return false to refuse. Empty = refuse all.
+    std::function<bool(uint64_t stream_id, uint32_t peer_vip, uint16_t remote_port)> accept;
+    /// Our StreamConnect to the port resolved; `stream_id` is 0 on failure.
+    std::function<void(uint32_t peer_vip, uint64_t stream_id)> connect;
+    StreamDataSink data;
+    StreamCloseSink close;
+  };
+  void ReserveStreamPort(uint16_t port, StreamHandlers handlers);
+  void ReleaseStreamPort(uint16_t port);
+
+  /// Told of every datagram a guest socket took. For a host that watches
+  /// whether the title's own traffic flows. Runs on the pump thread.
+  using DatagramObserver =
+      std::function<void(uint32_t src_vip, uint16_t src_port, uint16_t dst_port)>;
+  void SetDatagramObserver(DatagramObserver observer);
+
   /// Returns nullptr if rexnet-core fails to initialize.
   static std::unique_ptr<RexNet> Create(const RexNetOptions& options);
 
@@ -236,6 +260,11 @@ class RexNet {
   static RexNet* InitializeShared(const RexNetOptions& options);
   static RexNet* shared();
   static void DestroyShared();
+
+  /// Whether System Link broadcasts go over RexNet, as RexNetOptions states it.
+  bool syslink_enabled() const { return syslink_ && syslink_(); }
+  /// Stores the switch and, when on, enables the shard that carries it.
+  void SetSyslink(bool over_wan);
 
   ~RexNet();
 
@@ -307,6 +336,13 @@ class RexNet {
 
   /// Invite a peer to the current local session.
   void SendInvite(const RexNetPeerId& peer);
+  /// Ask `peer` to invite us to their session. The host's player answers: yes is
+  /// their ordinary invite, which is accepted here at once (the ask was our consent) and joins;
+  /// no is a declining reply. Outcomes reach the title as Notice::kAskAccepted / kAskDeclined,
+  /// an undelivered ask as kInviteFailed; an ask unanswered for kInviteLifetime is forgotten.
+  /// The host side hears an ask as Notice::kJoinAsked and answers with SendInvite (yes) or
+  /// DeclineInvite (no).
+  void AskToJoin(const RexNetPeerId& peer);
   void InviteReply(const RexNetPeerId& peer, bool accept);
 
   struct FriendRequestInfo {
@@ -377,6 +413,16 @@ class RexNet {
   void SetPlayerStatus(const std::string& status);
   /// Sends a signal (a greeting, by id) to everyone who sees this player's presence.
   void SendPlayerSignal(uint8_t id);
+  /// States a value of the title's own to everyone who sees this player's
+  /// presence. Raw bytes, at most kMaxRichValue; no bytes clears the key.
+  /// Returns false for a key RexNet writes itself and for a value too long.
+  /// An unchanged value sends nothing.
+  bool SetRichValue(uint16_t key, const void* bytes, uint32_t len);
+  static constexpr uint32_t kMaxRichValue = 255;
+  /// Reads one value out of a received rich blob (PresenceInfo::rich,
+  /// ShardMember::rich); nullopt when the sender did not state the key.
+  static std::optional<std::vector<uint8_t>> FindRichValue(const std::vector<uint8_t>& rich,
+                                                           uint16_t key);
 
   /// Resolve a friend's advertised session by its XNKID (first 8 bytes of
   /// the session id): host peer + full 16-byte id. XSessionSearchByID.
@@ -392,7 +438,7 @@ class RexNet {
   /// Turn on the ambient title shard (§17.3) independent of the per-title
   /// rexnet.toml opt-in. Idempotent. Used to back System Link over RexNet: the
   /// shard subnet IS the virtual LAN that System Link broadcasts land on, so
-  /// enabling `rexnet_syslink` without a shard would be a silent no-op. Uses
+  /// enabling `rexnet.syslink` without a shard would be a silent no-op. Uses
   /// the configured shard cap when one was loaded, else the core default (255).
   void EnableAmbientShard();
 
@@ -433,6 +479,11 @@ class RexNet {
       kError = 0,         // REXNET_EVENT_ERROR: `message` is the core's text
       kInviteFailed = 1,  // REXNET_EVENT_INVITE_FAILED: the invite to `peer` did not land
       kJoinTimedOut = 2,  // AcceptInvite: `peer` (the host) did not answer in time
+      // The join-ask pipeline (AskToJoin).
+      kJoinAsked = 3,     // `peer` asks to be invited to our session
+      kAskDeclined = 4,   // `peer`, whom we asked, said no
+      kAskAccepted = 5,   // `peer`, whom we asked, invited us: the join is armed
+      kInviteDeclined = 6,  // `peer` turned down an invitation we sent (not an answer to our ask)
     };
     Kind kind = Kind::kError;
     RexNetPeerId peer{};  // valid for kInviteFailed and kJoinTimedOut
@@ -602,10 +653,23 @@ class RexNet {
     std::array<uint8_t, 16> session_id{};
     /// Per-title ambient KVs, exactly as the sender packed them.
     std::vector<uint8_t> rich;
+    std::string status;  // what they state about themselves (kRichKeyPlayerStatus)
   };
   /// Live shard roster, freshest first. Excludes members not heard from
   /// within the liveness window.
   std::vector<ShardMember> SnapshotShardMembers();
+
+  /// Keep a list of who is playing another title. Seen and befriended, never joined.
+  void WatchTitle(uint32_t title_id);
+  struct PlayerElsewhere {
+    RexNetPeerId peer;
+    std::string display_name;  // as ShardMember::display_name
+    bool is_friend = false;
+    uint8_t state = 0;  // as ShardMember::state
+    uint32_t title_id = 0;
+  };
+  /// The players of the watched titles heard in their own shards lately, by peer.
+  std::vector<PlayerElsewhere> SnapshotPlayersElsewhere();
 
   /// Raw handle for shim code that needs FFI calls not yet wrapped.
   RexNetHandle* handle() { return handle_; }
@@ -645,6 +709,8 @@ class RexNet {
   std::vector<RexNetPeerId> declined_requests_;
   std::vector<RexNetPeerId> delivered_requests_;
   std::vector<InviteInfo> invites_;
+  /// Peers we asked to invite us (AskToJoin), by online key, with when we asked.
+  std::unordered_map<std::string, std::chrono::steady_clock::time_point> asked_;
   // Keyed by 20-byte abOnline identity string.
   std::unordered_map<std::string, PresenceInfo> presence_;
   /// Peers currently relaying for us (§17.2), keyed by online key.
@@ -657,6 +723,10 @@ class RexNet {
   /// `host:port` strings a player hands a peer for a direct connect. A set so
   /// re-confirmations dedup and the overlay shows a stable list.
   std::set<std::string> public_endpoints_;
+  /// The endpoint of the relay we hold our newest confirmed reservation on.
+  /// The invite's way in while no direct endpoint is confirmed: a joiner that
+  /// dials it reaches the relay and circuits through it to us.
+  std::string relay_endpoint_;
   /// Mirrored from ShardJoined / ShardLeft.
   std::optional<std::array<uint8_t, 16>> current_shard_;
 
@@ -696,12 +766,19 @@ class RexNet {
   StreamConnectSink stream_connect_sink_;
   /// Shard roster keyed by online key, with the last beat's arrival time.
   /// A peer that goes quiet is dropped rather than lingering as a ghost
-  /// orb -- there is no leave message, so silence is the only signal.
+  /// -- there is no leave message, so silence is the only signal.
   struct ShardMemberEntry {
     ShardMember member;
     std::chrono::steady_clock::time_point last_seen;
   };
   std::unordered_map<std::string, ShardMemberEntry> shard_members_;
+  struct ElsewhereEntry {
+    PlayerElsewhere player;
+    std::chrono::steady_clock::time_point last_seen;
+  };
+  std::map<std::string, ElsewhereEntry> elsewhere_;
+  /// The name a player is shown by (§17.2): a friend's own, else a pseudonym.
+  std::string ShownNameLocked(const RexNetPeerId& peer, const std::string& online, bool is_friend);
   std::unordered_map<std::string, RexNetPeerId> friends_;
   // Peers with a live libp2p control connection (by 20-byte online key).
   std::unordered_map<std::string, bool> control_linked_;
@@ -729,12 +806,17 @@ class RexNet {
   std::chrono::steady_clock::time_point pending_accept_since_{};
   std::optional<AcceptedInvite> accepted_invite_;
   DatagramSink datagram_sink_;
+  DatagramObserver datagram_observer_;
+  std::unordered_map<uint16_t, MessageSink> message_ports_;
+  std::unordered_map<uint16_t, StreamHandlers> stream_ports_;
+  /// Open streams of the reserved ports, stream id -> port.
+  std::unordered_map<uint64_t, uint16_t> reserved_streams_;
+  std::function<bool()> syslink_;
+  std::function<void(bool)> set_syslink_;
   NotifySink notify_sink_;
 
   std::atomic<bool> pump_running_{false};
   std::thread pump_thread_;
-
-  static RexNet* shared_instance_;
 };
 
 }  // namespace rex::net

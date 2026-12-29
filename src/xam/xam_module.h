@@ -23,6 +23,9 @@
 
 #include "xam/categories.h"
 #include "xam/net_settings.h"
+#if REXGLUE_ENABLE_REXNET
+#include "xam/rexnet_settings.h"
+#endif
 #include "xam/xam_title_lifecycle.h"
 #include "xam/xam_bodies.h"
 
@@ -40,6 +43,11 @@ struct XAMSettings {
   Setting<std::filesystem::path>* dlc_root = nullptr;    /**< Extracted downloaded content. */
   Setting<bool>* open_ports = nullptr; /**< Other machines can reach the ports of the title. */
 };
+
+#if REXGLUE_ENABLE_REXNET
+/** Returns the settings of RexNet, null while the XAM module is not connected. */
+RexNetSettings* GetRexNetSettings();
+#endif
 
 /** Returns the settings the XAM exports read. */
 const XAMSettings& GetXAMSettings();
@@ -62,6 +70,9 @@ class XAMModule final : public Module {
   XAMLanguage language_;
   XAMExports exports_;
   NetSettings net_settings_;
+#if REXGLUE_ENABLE_REXNET
+  RexNetSettings rexnet_settings_;
+#endif
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
 };

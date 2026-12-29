@@ -53,10 +53,20 @@ target_include_directories(rexnet PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+target_include_directories(rexnet PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
+# The objects become part of rexxam, so they are compiled as its own are and
+# their public classes are exported from it.
+set_target_properties(rexnet PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    POSITION_INDEPENDENT_CODE ON
+)
+target_compile_definitions(rexnet PRIVATE REX_BUILDING_XAM)
 
 # Corrosion names the imported target after the crate's [lib] name.
 target_link_libraries(rexnet
-    PUBLIC rexcore
+    PUBLIC rexbase
     PRIVATE rexnet_core tomlplusplus
 )
 
@@ -74,4 +84,10 @@ target_link_libraries(rexnet
 # import library is involved.
 if(WIN32)
     target_link_libraries(rexnet PRIVATE ws2_32 bcrypt advapi32 ntdll userenv)
+    target_compile_definitions(rexnet PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+elseif(APPLE)
+    # if-watch and the system resolver read the interfaces through these.
+    target_link_libraries(rexnet PRIVATE
+        "-framework CoreFoundation" "-framework SystemConfiguration"
+    )
 endif()

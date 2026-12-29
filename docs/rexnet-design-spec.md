@@ -172,8 +172,8 @@ DCUtR + punch; IPv6 and manual strings cover much of the remainder.
 
 **Reachability knobs (all optional).**
 
-- **Fixed ports.** `rexnet_listen_port` (control plane, QUIC/TCP) and
-  `rexnet_game_port` (game plane) default to ephemeral (0). Pinning them keeps
+- **Fixed ports.** `rexnet.listen_port` (control plane, QUIC/TCP) and
+  `rexnet.game_port` (game plane) default to ephemeral (0). Pinning them keeps
   a UPnP mapping or a hand-forwarded port valid across launches, so the address
   a peer was given stays dialable.
 - **Direct connect by `host:port`.** The manual-strings path is ergonomic: the
@@ -994,11 +994,11 @@ rather than naming a host, so a shard that behaves like a LAN can carry them
 without per-title work — including the many 360 titles that supported System
 Link but never Live.
 
-**Off by default: `rexnet_syslink`.** System Link is a *local* facility, and
+**Off by default: `rexnet.syslink`.** System Link is a *local* facility, and
 redirecting it unconditionally would silently break ordinary same-house play,
 where two consoles should simply talk over the real network. So:
 
-| `rexnet_syslink` | Broadcast goes to | Effect |
+| `rexnet.syslink` | Broadcast goes to | Effect |
 |---|---|---|
 | `false` (default) | the real LAN, via the host stack | System Link behaves as designed |
 | `true` | the shard's subnet broadcast | a LAN-only title gains internet play |
@@ -1012,17 +1012,17 @@ address is unaffected and always belongs to RexNet.
 This is the one place RexNet changes what a game *is* rather than standing in
 for infrastructure it can no longer reach, so it stays an explicit choice.
 
-**The shard is the transport, so `rexnet_syslink` implies it.** A redirected
+**The shard is the transport, so `rexnet.syslink` implies it.** A redirected
 broadcast has nowhere to land without a shard subnet, so turning the switch on
 enables the ambient shard even when no `rexnet.toml` opted into it (applied at
 `XNetStartup`, after any per-title config, and again on a live toggle). The
 reverse coupling is deliberately absent: a shard on its own never redirects LAN
-play, keeping `rexnet_syslink` the explicit, off-by-default choice above.
+play, keeping `rexnet.syslink` the explicit, off-by-default choice above.
 
 **Toggleable at runtime.** The switch is a checkbox in the F6 overlay
-("System Link: LAN only"), not only a startup cvar — a player can move a
+("System Link: LAN only"), not only a startup setting — a player can move a
 LAN-only title onto the internet and back mid-session. Broadcast routing reads
-the cvar per send, so the change is immediate; flipping to WAN also brings the
+the setting per send, so the change is immediate; flipping to WAN also brings the
 shard up at that moment (the startup coupling runs only once).
 
 #### 17.3.7 Pseudonyms
@@ -1243,7 +1243,7 @@ silently disagree about object layout — which fails as memory corruption, not
 as a link error. Keep the define out of installed headers.
 
 The *link* stays `PRIVATE`: `rexnet` is an OBJECT library absorbed into
-`rexruntime`, so consumers never link it and exporting it would only add a
+`rexxam`, so consumers never link it and exporting it would only add a
 target they cannot resolve.
 
 ### 19.3 Cargo and ninja job control

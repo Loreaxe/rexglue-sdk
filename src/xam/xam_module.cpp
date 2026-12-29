@@ -19,6 +19,14 @@
 #include "xam/xam_ui.h"
 #include <rex/xam/title_lifecycle.h>
 #include <rex/xam/language.h>
+#if REXGLUE_ENABLE_REXNET
+#include <rex/ui/overlay/rexnet_overlay.h>
+
+#include "rexnet/log.h"
+#include "rexnet/panel.h"
+
+REXLOG_TABLE(kRexNetLog, net)
+#endif
 
 namespace rex {
 namespace xam {
@@ -28,6 +36,9 @@ using namespace rex::kernel;
 namespace {
 
 XAMSettings g_settings;
+#if REXGLUE_ENABLE_REXNET
+RexNetSettings* g_rexnet_settings = nullptr;
+#endif
 
 template <typename T>
 Result<Setting<T>*> FindSetting(ISettingsRegistry& settings, std::string_view name) {
@@ -49,9 +60,20 @@ const XAMSettings& GetXAMSettings() {
   return g_settings;
 }
 
+#if REXGLUE_ENABLE_REXNET
+RexNetSettings* GetRexNetSettings() {
+  return g_rexnet_settings;
+}
+#endif
+
 std::span<const InterfaceType> XAMModule::GetServedInterfaces() const {
+#if REXGLUE_ENABLE_REXNET
+  return ::rex::detail::kInterfaceTypes<IXAMTitleLifecycle, IXAMTitleServices, IXAMLanguage,
+                                        IXAMExports, ui::IRexNetPanel>;
+#else
   return ::rex::detail::kInterfaceTypes<IXAMTitleLifecycle, IXAMTitleServices, IXAMLanguage,
                                         IXAMExports>;
+#endif
 }
 
 Result<void> XAMModule::Connect(IInterfaceFactory& factory) {
@@ -62,10 +84,30 @@ Result<void> XAMModule::Connect(IInterfaceFactory& factory) {
     logger_->RemoveCategories(log::kXAMLog);
     return added;
   }
+#if REXGLUE_ENABLE_REXNET
+  auto rexnet = logger_->AddCategories(log::kRexNetLog);
+  if (rexnet) {
+    rexnet = settings_->Register(rexnet_settings_);
+    if (!rexnet) {
+      logger_->RemoveCategories(log::kRexNetLog);
+    }
+  }
+  if (!rexnet) {
+    settings_->Unregister(net_settings_);
+    logger_->RemoveCategories(log::kXAMLog);
+    return rexnet;
+  }
+  g_rexnet_settings = &rexnet_settings_;
+#endif
   return {};
 }
 
 void XAMModule::Disconnect() {
+#if REXGLUE_ENABLE_REXNET
+  g_rexnet_settings = nullptr;
+  settings_->Unregister(rexnet_settings_);
+  logger_->RemoveCategories(log::kRexNetLog);
+#endif
   settings_->Unregister(net_settings_);
   logger_->RemoveCategories(log::kXAMLog);
   logger_ = nullptr;
@@ -117,6 +159,11 @@ IInterface* XAMModule::QueryInterface(std::string_view name, u32 version) {
   if (name == IXAMExports::kInterface.name && version == IXAMExports::kInterface.version) {
     return static_cast<IXAMExports*>(&exports_);
   }
+#if REXGLUE_ENABLE_REXNET
+  if (name == ui::IRexNetPanel::kInterface.name && version == ui::IRexNetPanel::kInterface.version) {
+    return &net::GetPanel();
+  }
+#endif
   return nullptr;
 }
 

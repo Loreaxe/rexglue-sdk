@@ -8,7 +8,7 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  */
-#include "rex/net/rexnet.h"
+#include <rex/net/rexnet.h>
 
 #include <algorithm>
 #include <cctype>
@@ -20,39 +20,29 @@
 #include <string_view>
 #include <utility>
 
+#include <atomic>
+#include <format>
+#include <shared_mutex>
 #include <sstream>
+
 #include <toml++/toml.hpp>
 
-#include "rex/net/pseudonym.h"
-#include "rex/ui/overlay/rexnet_overlay.h"
+#include <rex/net/pseudonym.h>
+#include <rex/ui/overlay/rexnet_overlay.h>
 
-REXCVAR_DEFINE_BOOL(rexnet, true, "RexNet", "Enable the RexNet netplay module (when built in)");
-REXCVAR_DEFINE_STRING(rexnet_display_name, "", "RexNet",
-                      "Self-asserted display name shown to friends (max 32 bytes)");
-REXCVAR_DEFINE_STRING(rexnet_bootstrap, "amino", "RexNet",
-                      "DHT bootstrap: 'amino' (public IPFS set), 'none', or "
-                      "comma-separated multiaddrs");
-REXCVAR_DEFINE_BOOL(rexnet_syslink, false, "RexNet",
-                    "Carry System Link traffic over RexNet instead of the "
-                    "local network, giving LAN-only titles internet play. "
-                    "Off by default so System Link stays what it is: a real "
-                    "broadcast to the real LAN.");
-REXCVAR_DEFINE_BOOL(rexnet_force_tunnel, false, "RexNet",
-                    "Skip NAT hole punching and carry game traffic over the "
-                    "control connection (the degraded path a CGNAT player "
-                    "gets). For testing that path without a CGNAT.");
-REXCVAR_DEFINE_UINT32(rexnet_listen_port, 0, "RexNet",
-                      "Fixed control-plane (QUIC/TCP) listen port; 0 = ephemeral. "
-                      "Set a stable port so a UPnP mapping or manual forward stays "
-                      "valid across launches -- then the address a peer pastes for "
-                      "a direct connect keeps working.");
-REXCVAR_DEFINE_UINT32(rexnet_game_port, 0, "RexNet",
-                      "Fixed game-plane UDP port; 0 = ephemeral. Pin it alongside "
-                      "rexnet_listen_port when forwarding a port by hand.");
+#include "rexnet/log.h"
+#include "rexnet/panel.h"
 
 namespace rex::net {
 
-RexNet* RexNet::shared_instance_ = nullptr;
+namespace {
+
+std::atomic<RexNet*> g_shared{nullptr};
+/// Held shared by the panel for the length of one call, since the interface
+/// thread does not stop with the title; exclusively while the instance goes.
+std::shared_mutex g_shared_lifetime;
+
+}  // namespace
 
 std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
   const std::string data_dir = options.data_dir.string();
@@ -116,6 +106,10 @@ std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
     }
   });
 
+  if (options.idle_wait_ms != 0) {
+    rexnet_set_idle_wait_ms(options.idle_wait_ms);
+  }
+
   RexNetHandle* handle = rexnet_init(&cfg);
   if (!handle) {
     REXNET_ERROR("rexnet-core initialization failed");
@@ -126,6 +120,8 @@ std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
   instance->xex_title_id_ = options.title_id;
   instance->data_dir_ = options.data_dir;
   instance->display_name_ = options.display_name;
+  instance->syslink_ = options.syslink;
+  instance->set_syslink_ = options.set_syslink;
   {
     std::lock_guard lock(instance->mutex_);
     instance->LoadFriendNamesLocked();
@@ -136,7 +132,9 @@ std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
   return instance;
 }
 
-static ui::RexNetOverlayStatus BuildOverlayStatus() {
+namespace {
+
+ui::RexNetOverlayStatus BuildOverlayStatus() {
   auto* net = RexNet::shared();
   ui::RexNetOverlayStatus status;
   if (!net) {
@@ -147,14 +145,14 @@ static ui::RexNetOverlayStatus BuildOverlayStatus() {
   status.display_name = net->display_name();
   status.friend_code = RexNet::FriendCode(net->local_peer_id(), status.display_name);
   status.public_endpoints = net->PublicEndpoints();
-  status.syslink_over_wan = REXCVAR_GET(rexnet_syslink);
+  status.syslink_over_wan = net->syslink_enabled();
   if (auto sid = net->current_session_id()) {
     status.session_active = true;
   }
   for (const auto& conn : net->SnapshotConnections()) {
     ui::RexNetOverlayStatus::Peer peer;
     peer.virtual_ip =
-        fmt::format("10.77.{}.{}", (conn.virtual_ip >> 8) & 0xFF, conn.virtual_ip & 0xFF);
+        std::format("10.77.{}.{}", (conn.virtual_ip >> 8) & 0xFF, conn.virtual_ip & 0xFF);
     switch (conn.status) {
       case ConnectStatus::kConnected:
         peer.status = conn.degraded ? "connected (tunnel)" : "connected";
@@ -219,130 +217,162 @@ static ui::RexNetOverlayStatus BuildOverlayStatus() {
   return status;
 }
 
-RexNet* RexNet::InitializeShared(const RexNetOptions& options) {
-  if (shared_instance_) {
-    return shared_instance_;
+/// The panel's answers from the shared instance. Every call holds the lifetime
+/// lock, and does nothing while no instance runs.
+class Panel final : public ui::IRexNetPanel {
+ public:
+  ui::RexNetOverlayStatus GetStatus() override {
+    std::shared_lock lifetime(g_shared_lifetime);
+    return BuildOverlayStatus();
   }
-  shared_instance_ = Create(options).release();
 
-  // Wire the F6 diagnostics overlay (no-ops if the UI layer is absent).
-  ui::SetRexNetStatusProvider(&BuildOverlayStatus);
-  ui::RexNetOverlayActions actions;
-  actions.set_syslink = [](bool over_wan) {
-    REXCVAR_SET(rexnet_syslink, over_wan);
-    REXNET_INFO("System Link routing set to {}", over_wan ? "over RexNet (WAN)" : "LAN only");
-    // WAN needs the shard subnet to carry the redirected broadcasts. The
-    // XNetStartup coupling only runs once, so enable it here too for a live
-    // toggle. Turning it off leaves the shard as configured -- broadcasts
-    // simply route back to the real LAN (xsocket reads the cvar per send).
-    if (over_wan) {
-      if (auto* net = RexNet::shared()) {
-        net->EnableAmbientShard();
+  void SetSyslink(bool over_wan) override {
+    WithShared([&](RexNet& net) { net.SetSyslink(over_wan); });
+  }
+
+  void ConnectManual(const std::string& multiaddr) override {
+    WithShared([&](RexNet& net) { net.ConnectManual(multiaddr); });
+  }
+
+  void SetDisplayName(const std::string& name) override {
+    WithShared([&](RexNet& net) { net.SetDisplayName(name); });
+  }
+
+  bool SendFriendRequest(const std::string& code) override {
+    bool sent = false;
+    WithShared([&](RexNet& net) {
+      // A pasted friend code also tells us what to call them until
+      // presence arrives.
+      if (auto parsed = RexNet::ParseFriendCode(code)) {
+        net.RememberFriendName(parsed->first, parsed->second);
+        net.FriendRequest(parsed->first, /*note=*/"");
+        sent = true;
+      } else if (auto peer = RexNet::PeerIdFromString(code)) {
+        net.FriendRequest(*peer, /*note=*/"");
+        sent = true;
       }
-    }
-  };
-  actions.connect_manual = [](const std::string& multiaddr) {
-    if (auto* net = RexNet::shared()) {
-      net->ConnectManual(multiaddr);
-    }
-  };
-  actions.set_display_name = [](const std::string& name) {
-    if (auto* net = RexNet::shared()) {
-      net->SetDisplayName(name);
-    }
-  };
-  actions.send_friend_request = [](const std::string& peer_str) {
-    auto* net = RexNet::shared();
-    if (!net) {
-      return false;
-    }
-    // A pasted friend code also tells us what to call them until
-    // presence arrives.
-    if (auto parsed = RexNet::ParseFriendCode(peer_str)) {
-      net->RememberFriendName(parsed->first, parsed->second);
-      net->FriendRequest(parsed->first, /*note=*/"");
-      return true;
-    }
-    auto peer = RexNet::PeerIdFromString(peer_str);
-    if (!peer) {
-      return false;
-    }
-    net->FriendRequest(*peer, /*note=*/"");
-    return true;
-  };
-  actions.accept_friend_request = [](const std::string& peer_str) {
-    if (auto* net = RexNet::shared()) {
-      for (const auto& request : net->PendingFriendRequests()) {
-        if (RexNet::PeerIdString(request.peer) == peer_str) {
-          net->AcceptFriendRequest(request.peer);
-          return;
-        }
+    });
+    return sent;
+  }
+
+  void AcceptFriendRequest(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (auto request = FindPeer(net.PendingFriendRequests(), peer_id)) {
+        net.AcceptFriendRequest(request->peer);
       }
-    }
-  };
-  actions.dismiss_friend_request = [](const std::string& peer_str) {
-    if (auto* net = RexNet::shared()) {
-      for (const auto& request : net->PendingFriendRequests()) {
-        if (RexNet::PeerIdString(request.peer) == peer_str) {
-          net->DismissFriendRequest(request.peer);
-          return;
-        }
+    });
+  }
+
+  void DismissFriendRequest(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (auto request = FindPeer(net.PendingFriendRequests(), peer_id)) {
+        net.DismissFriendRequest(request->peer);
       }
-    }
-  };
-  actions.remove_friend = [](const std::string& peer_str) {
-    if (auto* net = RexNet::shared()) {
-      for (const auto& info : net->SnapshotFriends()) {
-        if (RexNet::PeerIdString(info.peer) == peer_str) {
-          net->FriendRemove(info.peer);
-          return;
-        }
+    });
+  }
+
+  void RemoveFriend(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (auto info = FindPeer(net.SnapshotFriends(), peer_id)) {
+        net.FriendRemove(info->peer);
       }
-    }
-  };
-  actions.invite_friend = [](const std::string& peer_str) {
-    auto* net = RexNet::shared();
-    if (!net || !net->current_session_id()) {
-      return;
-    }
-    for (const auto& info : net->SnapshotFriends()) {
-      if (RexNet::PeerIdString(info.peer) == peer_str) {
-        net->SendInvite(info.peer);
+    });
+  }
+
+  void InviteFriend(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (!net.current_session_id()) {
         return;
       }
+      if (auto info = FindPeer(net.SnapshotFriends(), peer_id)) {
+        net.SendInvite(info->peer);
+      }
+    });
+  }
+
+  void AcceptInvite(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (auto invite = FindPeer(net.PendingInvites(), peer_id)) {
+        net.AcceptInvite(*invite);
+      }
+    });
+  }
+
+  void DeclineInvite(const std::string& peer_id) override {
+    WithShared([&](RexNet& net) {
+      if (auto invite = FindPeer(net.PendingInvites(), peer_id)) {
+        net.DeclineInvite(invite->peer);
+      }
+    });
+  }
+
+ private:
+  template <typename Call>
+  static void WithShared(Call&& call) {
+    std::shared_lock lifetime(g_shared_lifetime);
+    if (RexNet* net = RexNet::shared()) {
+      call(*net);
     }
-  };
-  actions.accept_invite = [](const std::string& peer_str) {
-    if (auto* net = RexNet::shared()) {
-      for (const auto& invite : net->PendingInvites()) {
-        if (RexNet::PeerIdString(invite.peer) == peer_str) {
-          net->AcceptInvite(invite);
-          return;
-        }
+  }
+
+  /// The entry of a snapshot whose peer the panel named, since the panel only
+  /// knows peers by the text of their id.
+  template <typename Entry>
+  static std::optional<Entry> FindPeer(const std::vector<Entry>& entries,
+                                       const std::string& peer_id) {
+    for (const Entry& entry : entries) {
+      if (RexNet::PeerIdString(entry.peer) == peer_id) {
+        return entry;
       }
     }
-  };
-  actions.decline_invite = [](const std::string& peer_str) {
-    if (auto* net = RexNet::shared()) {
-      for (const auto& invite : net->PendingInvites()) {
-        if (RexNet::PeerIdString(invite.peer) == peer_str) {
-          net->DeclineInvite(invite.peer);
-          return;
-        }
-      }
-    }
-  };
-  ui::SetRexNetOverlayActions(std::move(actions));
-  return shared_instance_;
+    return std::nullopt;
+  }
+};
+
+}  // namespace
+
+ui::IRexNetPanel& GetPanel() {
+  static Panel panel;
+  return panel;
+}
+
+RexNet* RexNet::InitializeShared(const RexNetOptions& options) {
+  if (RexNet* running = shared()) {
+    return running;
+  }
+  RexNet* created = Create(options).release();
+  g_shared.store(created, std::memory_order_release);
+  return created;
 }
 
 RexNet* RexNet::shared() {
-  return shared_instance_;
+  return g_shared.load(std::memory_order_acquire);
 }
 
 void RexNet::DestroyShared() {
-  delete shared_instance_;
-  shared_instance_ = nullptr;
+  RexNet* ended = nullptr;
+  {
+    std::unique_lock lifetime(g_shared_lifetime);
+    ended = g_shared.exchange(nullptr, std::memory_order_acq_rel);
+  }
+  // Outside the lock: this waits for the pump thread and the core.
+  delete ended;
+}
+
+void RexNet::SetSyslink(bool over_wan) {
+  if (!set_syslink_) {
+    REXNET_WARN("System Link routing is fixed by the host");
+    return;
+  }
+  set_syslink_(over_wan);
+  REXNET_INFO("System Link routing set to {}", over_wan ? "over RexNet (WAN)" : "LAN only");
+  // WAN needs the shard subnet to carry the redirected broadcasts. The start
+  // couples the two only once, so enable it here too for a live toggle.
+  // Turning it off leaves the shard as configured: broadcasts simply go back
+  // to the real LAN, since the sockets ask the switch on every send.
+  if (over_wan) {
+    EnableAmbientShard();
+  }
 }
 
 RexNet::RexNet(RexNetHandle* handle) : handle_(handle) {
@@ -386,6 +416,43 @@ void RexNet::StreamClose(uint64_t stream_id) {
 void RexNet::SetDatagramSink(DatagramSink sink) {
   std::lock_guard lock(mutex_);
   datagram_sink_ = std::move(sink);
+}
+
+void RexNet::SetDatagramObserver(DatagramObserver observer) {
+  std::lock_guard lock(mutex_);
+  datagram_observer_ = std::move(observer);
+}
+
+void RexNet::ReserveMessagePort(uint16_t port, MessageSink sink) {
+  std::lock_guard lock(mutex_);
+  if (sink) {
+    message_ports_[port] = std::move(sink);
+  } else {
+    message_ports_.erase(port);
+  }
+}
+
+void RexNet::ReserveStreamPort(uint16_t port, StreamHandlers handlers) {
+  std::lock_guard lock(mutex_);
+  stream_ports_[port] = std::move(handlers);
+}
+
+void RexNet::ReleaseStreamPort(uint16_t port) {
+  std::vector<uint64_t> open;
+  {
+    std::lock_guard lock(mutex_);
+    stream_ports_.erase(port);
+    std::erase_if(reserved_streams_, [&](const auto& entry) {
+      if (entry.second != port) {
+        return false;
+      }
+      open.push_back(entry.first);
+      return true;
+    });
+  }
+  for (uint64_t stream_id : open) {
+    StreamClose(stream_id);
+  }
 }
 
 void RexNet::SetNotifySink(NotifySink sink) {
@@ -481,7 +548,7 @@ std::array<uint8_t, 16> RexNet::SessionCreate(bool is_public, uint8_t slots_tota
     slots_total_ = slots_total;
     slots_open_ = slots_open;
     join_secret_dirty_ = true;
-    // Advertise the session to friends so join-in-progress UIs (orbs)
+    // Advertise the session to friends so join-in-progress UIs
     // light up: JOINABLE + XNKID flow from this KV into their
     // XFriendsCreateEnumerator records.
     RichValue rich;
@@ -573,6 +640,19 @@ void RexNet::SendInvite(const RexNetPeerId& peer) {
   rexnet_send_invite(handle_, &peer);
 }
 
+// The ask is remembered so the host's answer can be told apart from an invite
+// nobody asked for; only an asked-for invite is accepted without the player's press.
+void RexNet::AskToJoin(const RexNetPeerId& peer) {
+  uint8_t key[20];
+  OnlineKey(peer, key);
+  {
+    std::lock_guard lock(mutex_);
+    asked_[std::string(reinterpret_cast<const char*>(key), 20)] = std::chrono::steady_clock::now();
+  }
+  rexnet_ask_to_join(handle_, &peer);
+  REXNET_INFO("asked {} to invite us to their session", PeerIdString(peer));
+}
+
 void RexNet::InviteReply(const RexNetPeerId& peer, bool accept) {
   rexnet_invite_reply(handle_, &peer, accept);
 }
@@ -633,7 +713,8 @@ bool ParseHex16(const std::string& text, std::array<uint8_t, 16>& out) {
 /// A bare `host:port` as the external-address event states it, to the
 /// multiaddr a manual dial takes. v6 hosts carry colons of their own, so the
 /// port is the part after the LAST one.
-std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& peer) {
+std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& peer,
+                                bool tcp = false) {
   const size_t colon = endpoint.rfind(':');
   if (colon == std::string::npos || colon + 1 >= endpoint.size()) {
     return {};
@@ -644,7 +725,8 @@ std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& 
     host = host.substr(1, host.size() - 2);
   }
   const bool v6 = host.find(':') != std::string::npos;
-  return std::string(v6 ? "/ip6/" : "/ip4/") + host + "/udp/" + port + "/quic-v1/p2p/" + peer;
+  return std::string(v6 ? "/ip6/" : "/ip4/") + host +
+         (tcp ? "/tcp/" + port : "/udp/" + port + "/quic-v1") + "/p2p/" + peer;
 }
 
 /// Text join material, read and never written: REXJ3 with the join token,
@@ -801,13 +883,13 @@ bool ParseEndpoint(const std::string& endpoint, bool& v6, std::array<uint8_t, 16
 
 std::string FormatEndpoint(bool v6, const uint8_t* addr, uint16_t port) {
   if (!v6) {
-    return fmt::format("{}.{}.{}.{}:{}", addr[0], addr[1], addr[2], addr[3], port);
+    return std::format("{}.{}.{}.{}:{}", addr[0], addr[1], addr[2], addr[3], port);
   }
   std::string host;
   for (int g = 0; g < 8; ++g) {
-    host += fmt::format("{}{:x}", g ? ":" : "", (addr[2 * g] << 8) | addr[2 * g + 1]);
+    host += std::format("{}{:x}", g ? ":" : "", (addr[2 * g] << 8) | addr[2 * g + 1]);
   }
-  return fmt::format("[{}]:{}", host, port);
+  return std::format("[{}]:{}", host, port);
 }
 
 void PutBE(std::vector<uint8_t>& out, uint64_t value, int bytes) {
@@ -1023,7 +1105,9 @@ std::string RexNet::JoinSecretLocked() {
   material.peer = local_peer_id_;
   material.session = *session_id_;
   material.shard = current_shard_;
-  material.endpoint = public_endpoints_.empty() ? std::string() : *public_endpoints_.begin();
+  // A direct endpoint dials the host itself; failing that, the relay's, which
+  // the joiner circuits through (rexnet-core `dial_through_relay`).
+  material.endpoint = public_endpoints_.empty() ? relay_endpoint_ : *public_endpoints_.begin();
   material.token = join_token_;
   std::string secret = EncodeJoinMaterial(material);
   // Only a peer id that is not ed25519 runs past the limit. The endpoint goes
@@ -1073,10 +1157,14 @@ bool RexNet::JoinFromSecret(const std::string& secret) {
   // The endpoint first: a confirmed public address dials in one step where
   // the DHT would take a lookup, and the invite's accept resolves on the host's
   // descriptor, which needs the connection.
+  // Both transports: the endpoint may be a relay's, and the relay may hold
+  // the host's reservation on either one.
   if (!material.endpoint.empty()) {
-    const std::string multiaddr = EndpointToMultiaddr(material.endpoint, peer_text);
-    if (!multiaddr.empty()) {
-      ConnectManual(multiaddr);
+    for (const bool tcp : {false, true}) {
+      const std::string multiaddr = EndpointToMultiaddr(material.endpoint, peer_text, tcp);
+      if (!multiaddr.empty()) {
+        ConnectManual(multiaddr);
+      }
     }
   }
   if (!AcceptInvite(invite)) {
@@ -1273,6 +1361,13 @@ std::vector<RexNetPeerId> RexNet::GetFriends() {
   return out;
 }
 
+namespace {
+// Peers beat every PRESENCE_HEARTBEAT (30 s) in rexnet-core. There is no leave
+// message -- a peer that crashes or walks out simply stops -- so silence is the
+// only liveness signal: three missed beats, with slack for gossip jitter.
+constexpr auto kShardMemberLiveness = std::chrono::seconds(95);
+}  // namespace
+
 std::vector<RexNet::FriendInfo> RexNet::SnapshotFriends() {
   std::lock_guard lock(mutex_);
   std::vector<FriendInfo> out;
@@ -1298,6 +1393,30 @@ std::vector<RexNet::FriendInfo> RexNet::SnapshotFriends() {
     if (info.display_name.empty()) {
       if (auto it = friend_names_.find(key); it != friend_names_.end()) {
         info.display_name = it->second;
+      }
+    }
+    // A friend heard in our shard is playing this title, and their beat states
+    // the session they host. Presence reaches only a mutual friend, so a
+    // friend who has not added us back states nothing here, and a title skips
+    // a record without its own title id or without the joinable state. Shard
+    // members who are friends are listed once, as friends. What presence
+    // states still wins; the beat fills only what it left unstated.
+    if (auto it = shard_members_.find(key);
+        it != shard_members_.end() &&
+        std::chrono::steady_clock::now() - it->second.last_seen <= kShardMemberLiveness) {
+      const ShardMember& member = it->second.member;
+      if (info.title_id == 0) {
+        info.title_id = title_id_;
+      }
+      if (!info.has_session && member.has_session) {
+        info.has_session = true;
+        info.session_id = member.session_id;
+      }
+      if (info.presence_state == 0) {
+        info.presence_state = member.state;
+      }
+      if (info.display_name.empty()) {
+        info.display_name = member.display_name;
       }
     }
     out.push_back(std::move(info));
@@ -1387,7 +1506,7 @@ void RexNet::SetGameConfig(GameConfig config) {
       game_config_.session_model, game_config_.game_channel, game_config_.presence_rich.size(),
       title_id_,
       game_config_.shard_enabled
-          ? fmt::format("enabled(cap={})", game_config_.shard_cap ? game_config_.shard_cap : 255)
+          ? std::format("enabled(cap={})", game_config_.shard_cap ? game_config_.shard_cap : 255)
           : "disabled");
 }
 
@@ -1617,6 +1736,51 @@ void RexNet::SendPlayerSignal(uint8_t id) {
   PushRichLocked();
 }
 
+bool RexNet::SetRichValue(uint16_t key, const void* bytes, uint32_t len) {
+  if ((key >= kRichKeyModuleFirst && key <= kRichKeyModuleLast) || len > kMaxRichValue) {
+    return false;
+  }
+  std::lock_guard lock(mutex_);
+  if (!bytes || len == 0) {
+    if (rich_kvs_.erase(key) == 0) {
+      return true;
+    }
+  } else {
+    RichValue rich;
+    const auto* first = static_cast<const uint8_t*>(bytes);
+    rich.bytes.assign(first, first + len);
+    const auto held = rich_kvs_.find(key);
+    if (held != rich_kvs_.end() && !held->second.is_string && held->second.bytes == rich.bytes) {
+      return true;
+    }
+    rich_kvs_[key] = std::move(rich);
+  }
+  PushRichLocked();
+  return true;
+}
+
+std::optional<std::vector<uint8_t>> RexNet::FindRichValue(const std::vector<uint8_t>& rich,
+                                                          uint16_t key) {
+  if (rich.empty()) {
+    return std::nullopt;
+  }
+  // [count u8] then per KV [key u16 LE][type u8][len u8][bytes].
+  size_t at = 1;
+  for (uint8_t left = rich[0]; left != 0 && at + 4 <= rich.size(); --left) {
+    const uint16_t found = static_cast<uint16_t>(rich[at] | (rich[at + 1] << 8));
+    const size_t len = rich[at + 3];
+    at += 4;
+    if (at + len > rich.size()) {
+      break;
+    }
+    if (found == key) {
+      return std::vector<uint8_t>(rich.data() + at, rich.data() + at + len);
+    }
+    at += len;
+  }
+  return std::nullopt;
+}
+
 void RexNet::SetGameTitleName(const std::string& name) {
   std::lock_guard lock(mutex_);
   RichValue rich;
@@ -1795,18 +1959,74 @@ bool RexNet::IsFriend(const RexNetPeerId& peer) {
   return friends_.contains(std::string(reinterpret_cast<const char*>(key), 20));
 }
 
+namespace {
+/// The player's stated status in a rich blob: [count u8], then per KV [key u16 LE][type][len][bytes].
+std::string StatusIn(const std::vector<uint8_t>& rich) {
+  if (rich.empty()) {
+    return {};
+  }
+  const uint8_t* p = rich.data();
+  const uint8_t* end = p + rich.size();
+  for (uint8_t count = *p++; count != 0 && end - p >= 4; --count) {
+    const uint16_t key = static_cast<uint16_t>(p[0] | (p[1] << 8));
+    const bool is_string = p[2] != 0;
+    const uint8_t len = p[3];
+    p += 4;
+    if (end - p < len) {
+      break;
+    }
+    if (key == kRichKeyPlayerStatus && is_string) {
+      return std::string(reinterpret_cast<const char*>(p), len);
+    }
+    p += len;
+  }
+  return {};
+}
+}  // namespace
+
+std::string RexNet::ShownNameLocked(const RexNetPeerId& peer, const std::string& online, bool is_friend) {
+  if (is_friend) {
+    if (auto it = presence_.find(online); it != presence_.end() && !it->second.display_name.empty()) {
+      return it->second.display_name;
+    }
+    if (auto it = friend_names_.find(online); it != friend_names_.end() && !it->second.empty()) {
+      return it->second;
+    }
+  }
+  return Pseudonym(peer);
+}
+
+void RexNet::WatchTitle(uint32_t title_id) { rexnet_watch_title(handle_, title_id); }
+
+std::vector<RexNet::PlayerElsewhere> RexNet::SnapshotPlayersElsewhere() {
+  // Hearsay, refreshed as it is passed on: the core forgets after as long.
+  constexpr auto kForget = std::chrono::seconds(180);
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard lock(mutex_);
+  std::erase_if(elsewhere_, [&](const auto& entry) { return now - entry.second.last_seen > kForget; });
+  std::vector<PlayerElsewhere> out;
+  out.reserve(elsewhere_.size());
+  for (const auto& [online, entry] : elsewhere_) {
+    // Seen here since: they changed games.
+    if (!shard_members_.contains(online)) {
+      out.push_back(entry.player);
+    }
+  }
+  return out;
+}
+
 std::vector<RexNet::ShardMember> RexNet::SnapshotShardMembers() {
   // Peers beat every PRESENCE_HEARTBEAT (30 s) in rexnet-core. There is no
   // leave message -- a peer that crashes or walks out simply stops -- so
   // silence is the only liveness signal we get. Three missed beats before
-  // dropping tolerates ordinary gossip jitter without leaving ghost orbs
+  // dropping tolerates ordinary gossip jitter without leaving ghosts
   // standing around for minutes.
-  constexpr auto kLiveness = std::chrono::seconds(95);
   const auto now = std::chrono::steady_clock::now();
 
   std::lock_guard lock(mutex_);
-  std::erase_if(shard_members_,
-                [&](const auto& entry) { return now - entry.second.last_seen > kLiveness; });
+  std::erase_if(shard_members_, [&](const auto& entry) {
+    return now - entry.second.last_seen > kShardMemberLiveness;
+  });
 
   std::vector<ShardMember> out;
   out.reserve(shard_members_.size());
@@ -1995,6 +2215,7 @@ void RexNet::Housekeep(std::chrono::steady_clock::time_point now) {
       return now - e.received > kJoinRequestLifetime;
     });
     std::erase_if(invites_, [&](const InviteInfo& i) { return now >= i.expires; });
+    std::erase_if(asked_, [&](const auto& entry) { return now - entry.second > kInviteLifetime; });
   }
   if (timed_out) {
     REXNET_WARN("join to {}'s session: the host did not answer within {} s",
@@ -2065,9 +2286,20 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
     }
     case REXNET_EVENT_DATAGRAM: {
       DatagramSink sink;
+      DatagramObserver observer;
+      MessageSink message;
       {
         std::lock_guard lock(mutex_);
-        sink = datagram_sink_;
+        if (auto it = message_ports_.find(event.port); it != message_ports_.end()) {
+          message = it->second;
+        } else {
+          sink = datagram_sink_;
+          observer = datagram_observer_;
+        }
+      }
+      if (message) {
+        message(event.virtual_ip, event.src_port, event.data, event.data_len);
+        break;
       }
       if (!sink ||
           !sink(event.virtual_ip, event.src_port, event.port, event.data, event.data_len)) {
@@ -2075,6 +2307,8 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
             "inbound datagram dropped (no bound guest socket "
             "for port {})",
             static_cast<uint32_t>(event.port));
+      } else if (observer) {
+        observer(event.virtual_ip, event.src_port, event.port);
       }
       break;
     }
@@ -2161,11 +2395,37 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         std::memcpy(info.session_id.data(), event.data, 16);
       }
       info.expires = std::chrono::steady_clock::now() + kInviteLifetime;
-      std::lock_guard lock(mutex_);
-      // One pending invite per peer: a newer one replaces the older, which
-      // named a session that may no longer exist.
-      std::erase_if(invites_, [&](const InviteInfo& i) { return SamePeer(i.peer, event.peer); });
-      invites_.push_back(std::move(info));
+      uint8_t key[20];
+      OnlineKey(event.peer, key);
+      bool asked = false;
+      {
+        std::lock_guard lock(mutex_);
+        // One pending invite per peer: a newer one replaces the older, which
+        // named a session that may no longer exist.
+        std::erase_if(invites_, [&](const InviteInfo& i) { return SamePeer(i.peer, event.peer); });
+        // The invite answers our ask, and the ask was the player's consent.
+        asked = asked_.erase(std::string(reinterpret_cast<const char*>(key), 20)) != 0;
+        if (!asked) {
+          invites_.push_back(info);
+        }
+      }
+      if (asked) {
+        REXNET_INFO("{} accepted our ask to join; joining their session", PeerIdString(event.peer));
+        AcceptInvite(info);
+        Notice notice;
+        notice.kind = Notice::Kind::kAskAccepted;
+        notice.peer = event.peer;
+        RaiseNotice(std::move(notice));
+      }
+      break;
+    }
+    case REXNET_EVENT_JOIN_ASKED: {
+      // The host's player answers (SendInvite / DeclineInvite); the title lists it.
+      REXNET_INFO("{} asks to join our session", PeerIdString(event.peer));
+      Notice notice;
+      notice.kind = Notice::Kind::kJoinAsked;
+      notice.peer = event.peer;
+      RaiseNotice(std::move(notice));
       break;
     }
     case REXNET_EVENT_INVITE_FAILED: {
@@ -2174,6 +2434,13 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       std::string why(reinterpret_cast<const char*>(event.data), event.data_len);
       REXNET_WARN("invite to {} failed{}{}", PeerIdString(event.peer), why.empty() ? "" : ": ",
                   why);
+      {
+        // An ask that did not land is not waiting for an answer.
+        uint8_t key[20];
+        OnlineKey(event.peer, key);
+        std::lock_guard lock(mutex_);
+        asked_.erase(std::string(reinterpret_cast<const char*>(key), 20));
+      }
       Notice notice;
       notice.kind = Notice::Kind::kInviteFailed;
       notice.peer = event.peer;
@@ -2188,6 +2455,21 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       // us to join our own session. The accept path is handled where the
       // session descriptor arrives.
       REXNET_INFO("invite {}", event.flag ? "accepted" : "declined");
+      if (!event.flag) {
+        // A no from a peer we asked is the answer to our ask.
+        uint8_t key[20];
+        OnlineKey(event.peer, key);
+        bool asked = false;
+        {
+          std::lock_guard lock(mutex_);
+          asked = asked_.erase(std::string(reinterpret_cast<const char*>(key), 20)) != 0;
+        }
+        // Any other no turns down an invitation we sent; the title tells the player.
+        Notice notice;
+        notice.kind = asked ? Notice::Kind::kAskDeclined : Notice::Kind::kInviteDeclined;
+        notice.peer = event.peer;
+        RaiseNotice(std::move(notice));
+      }
       break;
     case REXNET_EVENT_PRESENCE_UPDATED: {
       PresenceInfo info;
@@ -2252,10 +2534,36 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       const bool outbound = event.flag != 0;
       StreamAcceptSink accept;
       StreamConnectSink connect;
+      std::optional<StreamHandlers> reserved;
+      // The far port of our own connect, the near port of an inbound one.
+      const uint16_t service_port = outbound ? event.src_port : event.port;
       {
         std::lock_guard lock(mutex_);
-        accept = stream_accept_sink_;
-        connect = stream_connect_sink_;
+        if (auto it = stream_ports_.find(service_port); it != stream_ports_.end()) {
+          reserved = it->second;
+          // Before the handler runs, so a handler that sends or closes at
+          // once finds the stream known.
+          reserved_streams_[stream_id] = service_port;
+        } else {
+          accept = stream_accept_sink_;
+          connect = stream_connect_sink_;
+        }
+      }
+      if (reserved) {
+        const bool taken =
+            outbound ? static_cast<bool>(reserved->connect)
+                     : reserved->accept &&
+                           reserved->accept(stream_id, event.virtual_ip, event.src_port);
+        if (!taken) {
+          {
+            std::lock_guard lock(mutex_);
+            reserved_streams_.erase(stream_id);
+          }
+          StreamClose(stream_id);
+        } else if (outbound) {
+          reserved->connect(event.virtual_ip, stream_id);
+        }
+        break;
       }
       if (outbound) {
         // Our own connect completing.
@@ -2285,6 +2593,10 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       {
         std::lock_guard lock(mutex_);
         sink = stream_data_sink_;
+        if (auto it = reserved_streams_.find(stream_id); it != reserved_streams_.end()) {
+          auto port = stream_ports_.find(it->second);
+          sink = port != stream_ports_.end() ? port->second.data : nullptr;
+        }
       }
       if (sink) {
         sink(stream_id, event.data + 8, event.data_len - 8);
@@ -2303,6 +2615,11 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       {
         std::lock_guard lock(mutex_);
         sink = stream_close_sink_;
+        if (auto it = reserved_streams_.find(stream_id); it != reserved_streams_.end()) {
+          auto port = stream_ports_.find(it->second);
+          sink = port != stream_ports_.end() ? port->second.close : nullptr;
+          reserved_streams_.erase(it);
+        }
       }
       if (sink) {
         sink(stream_id);
@@ -2317,6 +2634,14 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       {
         std::lock_guard lock(mutex_);
         sink = stream_connect_sink_;
+        if (auto it = stream_ports_.find(event.port); it != stream_ports_.end()) {
+          sink = nullptr;
+          if (it->second.connect) {
+            sink = [connect = it->second.connect](uint32_t peer_vip, uint16_t, uint64_t id) {
+              connect(peer_vip, id);
+            };
+          }
+        }
       }
       if (sink) {
         sink(event.virtual_ip, event.port, 0);  // 0 = failed
@@ -2364,6 +2689,7 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       }
       if (p < end) {
         member.rich.assign(p, end);
+        member.status = StatusIn(member.rich);
       }
 
       uint8_t key[20];
@@ -2375,19 +2701,7 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         // theirs from the presence/friend-name tables; everyone else
         // gets a pseudonym, resolved here so no caller can leak one.
         member.is_friend = friends_.contains(online);
-        if (member.is_friend) {
-          if (auto it = presence_.find(online); it != presence_.end()) {
-            member.display_name = it->second.display_name;
-          }
-          if (member.display_name.empty()) {
-            if (auto it = friend_names_.find(online); it != friend_names_.end()) {
-              member.display_name = it->second;
-            }
-          }
-        }
-        if (member.display_name.empty()) {
-          member.display_name = Pseudonym(event.peer);
-        }
+        member.display_name = ShownNameLocked(event.peer, online, member.is_friend);
         const bool is_new = !shard_members_.contains(online);
         const std::string shown = member.display_name;
         const uint8_t state = member.state;
@@ -2404,8 +2718,23 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       }
       break;
     }
+    case REXNET_EVENT_PLAYING_ELSEWHERE: {
+      uint8_t key[20];
+      OnlineKey(event.peer, key);
+      const std::string online(reinterpret_cast<const char*>(key), 20);
+      std::lock_guard lock(mutex_);
+      PlayerElsewhere player;
+      player.peer = event.peer;
+      player.is_friend = friends_.contains(online);
+      player.display_name = ShownNameLocked(event.peer, online, player.is_friend);
+      player.state = event.flag;
+      player.title_id = event.virtual_ip;
+      elsewhere_[online] = ElsewhereEntry{
+          std::move(player), std::chrono::steady_clock::now() - std::chrono::seconds(event.port)};
+      break;
+    }
     case REXNET_EVENT_SESSION_FOUND: {
-      SessionResult result;
+      SessionResult result{};
       result.host = event.peer;
       if (event.data_len >= 16) {
         std::memcpy(result.session_id.data(), event.data, 16);
@@ -2421,13 +2750,20 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         session_results_.push_back(result);
         // A pending invite accept resolves once the host's
         // descriptor arrives: record the join material and let the
-        // title's own join flow take over.
-        if (pending_accept_) {
+        // title's own join flow take over. An accept armed with no
+        // session id (a join to a host whose session we have not
+        // heard of yet) takes the session that host serves.
+        // A LISTING (no session id: the host has not invited us) is never
+        // join material, whatever was armed.
+        const bool listing = result.session_id == std::array<uint8_t, 16>{};
+        if (pending_accept_ && !listing) {
           uint8_t host_key[20], want_key[20];
           OnlineKey(event.peer, host_key);
           OnlineKey(pending_accept_->first, want_key);
+          const bool any_session =
+              pending_accept_->second == std::array<uint8_t, 16>{};
           if (!std::memcmp(host_key, want_key, 20) &&
-              pending_accept_->second == result.session_id) {
+              (any_session || pending_accept_->second == result.session_id)) {
             AcceptedInvite info;
             info.host = event.peer;
             info.host_vip = virtual_ips_.FindByOnlineKey(host_key).value_or(0);
@@ -2458,6 +2794,32 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
     }
     case REXNET_EVENT_EXTERNAL_ADDRESS: {
       std::string endpoint(reinterpret_cast<const char*>(event.data), event.data_len);
+      constexpr std::string_view kGoneHint = "gone ";
+      constexpr std::string_view kRelayHint = "relay ";
+      if (endpoint.starts_with(kGoneHint)) {
+        endpoint.erase(0, kGoneHint.size());
+        REXNET_INFO("endpoint {} no longer reaches us", endpoint);
+        std::lock_guard lock(mutex_);
+        if (public_endpoints_.erase(endpoint) != 0) {
+          join_secret_dirty_ = true;
+        } else if (endpoint.starts_with(kRelayHint) &&
+                   endpoint.compare(kRelayHint.size(), std::string::npos, relay_endpoint_) == 0) {
+          relay_endpoint_.clear();
+          join_secret_dirty_ = true;
+        }
+        break;
+      }
+      if (endpoint.starts_with(kRelayHint)) {
+        endpoint.erase(0, kRelayHint.size());
+        REXNET_INFO("relay endpoint {} (the invite's way in while no direct one is confirmed)",
+                    endpoint);
+        std::lock_guard lock(mutex_);
+        if (relay_endpoint_ != endpoint) {
+          relay_endpoint_ = std::move(endpoint);
+          join_secret_dirty_ = true;
+        }
+        break;
+      }
       REXNET_INFO("public endpoint {} (share for a direct connect)", endpoint);
       std::lock_guard lock(mutex_);
       if (public_endpoints_.insert(std::move(endpoint)).second) {
