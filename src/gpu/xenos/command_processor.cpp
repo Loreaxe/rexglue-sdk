@@ -770,13 +770,17 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
   }
   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
+  ResolveReads& resolve_reads = graphics_system_->GetResolveReads();
   do {
+    resolve_reads.Reach(ptr, ptr + static_cast<u32>(reader.GetReadOffset()));
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("indirect buffer failed to execute a packet");
       REX_ASSERT_ALWAYS();
       break;
     }
   } while (reader.GetReadCount() && worker_running_);
+  // The title may have ended the buffer right after the statement.
+  resolve_reads.Reach(ptr, ptr + count * sizeof(u32));
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {

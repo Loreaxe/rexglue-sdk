@@ -99,8 +99,12 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
    *
    * @param physical_address Guest physical address in the resolved range.
    * @param read How new the data must be.
+   * @param command_address Guest physical address the title writes its next GPU command to. The
+   *                        statement then counts from that command, and older draws and resolves
+   *                        that the GPU has yet to reach are left alone. 0 when it is not known.
    */
-  virtual void ExpectResolveRead(u32 physical_address, ResolveRead read) = 0;
+  virtual void ExpectResolveRead(u32 physical_address, ResolveRead read,
+                                 u32 command_address = 0) = 0;
 };
 
 }  // namespace rex::gpu

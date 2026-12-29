@@ -85,6 +85,28 @@ REX_TEST_CASE("Draws are required until the resolve whose own data is read", "[g
   CHECK(!reads.ExpectsThisResolve());
 }
 
+REX_TEST_CASE("A read stated with a command waits for the GPU to reach it", "[gpu]") {
+  ResolveReads reads;
+  // The virtual address of physical memory names the same command.
+  reads.Expect(0x1000, ResolveRead::kThisResolve, 0xA0020040);
+  // Older buffers: an older resolve of the same memory leaves it, and no older draw is required.
+  reads.Reach(0x30000, 0x30400);
+  reads.Reach(0x20000, 0x2003C);
+  CHECK(!reads.HasAny());
+  CHECK(!reads.ExpectsThisResolve());
+  CHECK(!reads.Take(0x1000, 0x1000).has_value());
+  reads.Reach(0x20000, 0x20040);
+  CHECK(reads.ExpectsThisResolve());
+  // The next statement of the address does not join the one that counts.
+  reads.Expect(0x1000, ResolveRead::kPreviousResolve, 0x20080);
+  CHECK(reads.Take(0x1000, 0x1000) == ResolveRead::kThisResolve);
+  CHECK(!reads.HasAny());
+  // A packet that is longer than the distance passes over the command.
+  reads.Reach(0x20000, 0x200C0);
+  CHECK(!reads.ExpectsThisResolve());
+  CHECK(reads.Take(0x1000, 0x1000) == ResolveRead::kPreviousResolve);
+}
+
 REX_TEST_CASE("A stated read raises the readback mode of its resolve", "[gpu]") {
   using enum ReadbackResolveMode;
   CHECK(ApplyResolveRead(kDisabled, std::nullopt) == kDisabled);

@@ -22,6 +22,10 @@ namespace rex::gpu {
 /**
  * Keeps the addresses that guest threads stated until the resolve that writes each one takes it.
  *
+ * The command processor runs behind the guest. A read stated with the address of the title's next
+ * command counts only once the command processor is there, so an older draw or resolve never takes
+ * it for its own.
+ *
  * It holds kCapacity addresses. One more replaces the oldest, so an address whose resolve never
  * comes is forgotten in the end.
  */
@@ -32,26 +36,31 @@ class ResolveReads {
   /**
    * States that the CPU reads the next resolve covering an address. Any thread.
    *
-   * An address stated again before its resolve keeps its place, and kThisResolve wins.
+   * An address stated again before the read counts keeps its place, and kThisResolve wins.
    *
    * @param physical_address An address in the resolved range.
    * @param read How new the data must be.
+   * @param command_address Address of the first command after the statement. The read counts at
+   *                        once when it is 0.
    */
-  void Expect(u32 physical_address, ResolveRead read) {
+  void Expect(u32 physical_address, ResolveRead read, u32 command_address = 0) {
     physical_address &= kPhysicalAddressMask;
+    command_address &= kPhysicalAddressMask;
+    const State state = command_address != 0 ? State::kStated : State::kReached;
     std::lock_guard lock(mutex_);
+    Entry* place = nullptr;
     for (Entry& entry : entries_) {
-      if (entry.expected && entry.address == physical_address) {
-        if (read == ResolveRead::kThisResolve && entry.read != read) {
-          entry.read = read;
-          this_resolve_count_.fetch_add(1, std::memory_order_release);
-        }
+      if (entry.state == state && entry.address == physical_address) {
+        read = read == ResolveRead::kThisResolve ? read : entry.read;
+        const u64 order = entry.order;
+        // The first command stays: the draws of the first statement are older.
+        const u32 first_command = entry.command_address;
+        Set(entry, Entry{state, physical_address, first_command, read, order});
         return;
       }
     }
-    Entry* place = nullptr;
     for (Entry& entry : entries_) {
-      if (!entry.expected) {
+      if (entry.state == State::kFree) {
         place = &entry;
         break;
       }
@@ -59,22 +68,38 @@ class ResolveReads {
         place = &entry;
       }
     }
-    if (!place->expected) {
-      count_.fetch_add(1, std::memory_order_release);
-    } else if (place->read == ResolveRead::kThisResolve) {
-      this_resolve_count_.fetch_sub(1, std::memory_order_release);
-    }
-    if (read == ResolveRead::kThisResolve) {
-      this_resolve_count_.fetch_add(1, std::memory_order_release);
-    }
-    *place = Entry{true, physical_address, read, ++last_order_};
+    Set(*place, Entry{state, physical_address, command_address, read, ++last_order_});
   }
 
-  /** Tells whether any address is stated, without the lock. */
+  /**
+   * Counts the reads whose command the command processor has reached. Command processor thread,
+   * between two packets of a command buffer.
+   *
+   * @param begin Physical address the command buffer starts at.
+   * @param end Physical address of the next packet, or the end of the buffer after its last one.
+   */
+  void Reach(u32 begin, u32 end) {
+    if (stated_count_.load(std::memory_order_acquire) == 0) {
+      return;
+    }
+    begin &= kPhysicalAddressMask;
+    end &= kPhysicalAddressMask;
+    std::lock_guard lock(mutex_);
+    for (Entry& entry : entries_) {
+      if (entry.state == State::kStated && entry.command_address >= begin &&
+          entry.command_address <= end) {
+        Entry reached = entry;
+        reached.state = State::kReached;
+        Set(entry, reached);
+      }
+    }
+  }
+
+  /** Tells whether any read counts, without the lock. */
   bool HasAny() const { return count_.load(std::memory_order_acquire) != 0; }
 
   /**
-   * Tells whether the data of a resolve to come is stated, without the lock. The draws until that
+   * Tells whether a read of the resolve's own data counts, without the lock. The draws until that
    * resolve make its picture.
    */
   bool ExpectsThisResolve() const {
@@ -96,17 +121,14 @@ class ResolveReads {
     std::optional<ResolveRead> taken;
     std::lock_guard lock(mutex_);
     for (Entry& entry : entries_) {
-      if (!entry.expected || entry.address < address || entry.address - address >= length) {
+      if (entry.state != State::kReached || entry.address < address ||
+          entry.address - address >= length) {
         continue;
       }
       if (!taken || entry.read == ResolveRead::kThisResolve) {
         taken = entry.read;
       }
-      if (entry.read == ResolveRead::kThisResolve) {
-        this_resolve_count_.fetch_sub(1, std::memory_order_release);
-      }
-      entry.expected = false;
-      count_.fetch_sub(1, std::memory_order_release);
+      Set(entry, Entry{});
     }
     return taken;
   }
@@ -114,16 +136,43 @@ class ResolveReads {
  private:
   static constexpr u32 kPhysicalAddressMask = 0x1FFFFFFF;
 
+  enum class State : u8 {
+    kFree,
+    /** Stated, with older commands still to be executed. */
+    kStated,
+    /** Counts for the next draws and resolves. */
+    kReached,
+  };
+
   struct Entry {
-    bool expected = false;
+    State state = State::kFree;
     u32 address = 0;
+    u32 command_address = 0;
     ResolveRead read = ResolveRead::kThisResolve;
     u64 order = 0;
+
+    bool IsThisResolve() const {
+      return state == State::kReached && read == ResolveRead::kThisResolve;
+    }
   };
+
+  /** Replaces an entry and keeps the counts right. Under the lock. */
+  void Set(Entry& entry, const Entry& value) {
+    const auto count = [](std::atomic<u32>& counter, bool before, bool after) {
+      if (before != after) {
+        counter.fetch_add(after ? 1 : ~UINT32_C(0), std::memory_order_acq_rel);
+      }
+    };
+    count(stated_count_, entry.state == State::kStated, value.state == State::kStated);
+    count(count_, entry.state == State::kReached, value.state == State::kReached);
+    count(this_resolve_count_, entry.IsThisResolve(), value.IsThisResolve());
+    entry = value;
+  }
 
   std::mutex mutex_;
   std::array<Entry, kCapacity> entries_{};
   u64 last_order_ = 0;
+  std::atomic<u32> stated_count_{0};
   std::atomic<u32> count_{0};
   std::atomic<u32> this_resolve_count_{0};
 };

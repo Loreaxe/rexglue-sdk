@@ -86,8 +86,8 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
   u32 ReadRegister(u32 index) override;
   void WriteRegister(u32 index, u32 value) override;
-  void ExpectResolveRead(u32 physical_address, ResolveRead read) override {
-    resolve_reads_.Expect(physical_address, read);
+  void ExpectResolveRead(u32 physical_address, ResolveRead read, u32 command_address) override {
+    resolve_reads_.Expect(physical_address, read, command_address);
   }
 
   ::rex::gpu::Presenter* GetHostPresenter() const {

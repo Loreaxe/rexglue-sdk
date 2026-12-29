@@ -81,9 +81,10 @@ bool GraphicsSystem::CaptureFrame(FrameImage& image) {
   return state_->driver != nullptr && state_->driver->CaptureFrame(image);
 }
 
-void GraphicsSystem::ExpectResolveRead(u32 physical_address, ResolveRead read) {
+void GraphicsSystem::ExpectResolveRead(u32 physical_address, ResolveRead read,
+                                       u32 command_address) {
   if (state_->xenos != nullptr) {
-    state_->xenos->ExpectResolveRead(physical_address, read);
+    state_->xenos->ExpectResolveRead(physical_address, read, command_address);
   }
 }
 

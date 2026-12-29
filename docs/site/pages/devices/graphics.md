@@ -119,7 +119,7 @@ if (rex::gpu::IGraphicsSystem* graphics = REX_GRAPHICS()) {
 | `kThisResolve` | The result of this resolve | The driver waits for the host GPU. |
 | `kPreviousResolve` | The result of the same resolve one time earlier | The driver waits only while the host GPU has not finished that result. The first time it waits as `kThisResolve` does. |
 
-With `gpu.xenos.async_shader_compilation` the driver skips a draw while its pipeline compiles. A picture that the game draws once and then reads stays without that draw. Call `ExpectResolveRead` with `kThisResolve` before the draws of such a picture: until its resolve, the driver creates each missing pipeline at the draw.
+With `gpu.xenos.async_shader_compilation` the driver skips a draw while its pipeline compiles. A picture that the game draws once and then reads stays without that draw. Call `ExpectResolveRead` with `kThisResolve` before the draws of such a picture: until its resolve, the driver creates each missing pipeline at the draw. Pass the address of the game's next GPU command as well, when the hook knows it. The GPU runs behind the game, and without the address the statement also holds for all the draws it has yet to reach.
 
 The address is a guest physical address anywhere in the resolved range. The driver keeps 16 addresses that no resolve has reached, and one more replaces the oldest.
 
