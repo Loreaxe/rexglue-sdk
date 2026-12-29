@@ -147,6 +147,7 @@ An overlapped operation is a file or XAM call that returns before its work is do
 - `CompleteDeferred` marks the operation pending and returns. The `Kernel Dispatch` thread then runs the `pre` callback, waits 100 ms, runs the work, writes the completion and runs the `post` callback.
 - `Publish` and `Observe` make the completion of a block atomic for host code. `Publish` writes the result and then sets the event. Code that reads a block through `Observe` sees either none of the completion or all of it.
 - `CompletionOptions` holds the `result`, an `X_RESULT`, and the optional `extended_error` and `length`. The extended error defaults to the result. The length defaults to 0 on success and `0xFFFFFFFF` on failure.
+- `BindCompletionRoutine` prepares the call of a guest completion routine for an operation that ends on a host thread. The routine runs as a user APC, at the next alertable wait of the thread that started the operation.
 
 The file exports complete asynchronous reads and writes in the same way. See [IO Completion](../filesystem/filesystem.md#io-completion) for when a read or write returns `X_STATUS_PENDING`.
 

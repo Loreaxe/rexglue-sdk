@@ -149,3 +149,20 @@ REX_TEST_CASE("XamGetOverlappedResult sees the event set once the result is comp
     CHECK(unset == 0);
   });
 }
+
+REX_TEST_CASE("BindCompletionRoutine runs the routine at an alertable wait of its thread",
+              "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    std::thread::id ran_on;
+    const u32 body = Caller::RegisterBody([&](Caller&) { ran_on = std::this_thread::get_id(); });
+    auto routine = StateOf(c.GetRuntime())
+                       .GetOverlappedDispatcher()
+                       .BindCompletionRoutine(Caller::start_thunk);
+    std::thread([&] { routine(body, 0, 0); }).join();
+    for (int i = 0; i < 200 && ran_on == std::thread::id(); ++i) {
+      c.Kernel("KeDelayExecutionThread", {1, 1, c.AllocQuad(-100000)});
+    }
+    CHECK(ran_on == std::this_thread::get_id());
+  });
+}

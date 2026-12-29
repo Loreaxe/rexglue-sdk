@@ -176,6 +176,18 @@ void Dispatcher::CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<Completi
   dispatch_cond_.notify_all();
 }
 
+rex::MoveOnlyFunction<void(u32, u32, u32)> Dispatcher::BindCompletionRoutine(u32 routine) {
+  const X_HANDLE thread_handle = KernelThread::GetCurrentThreadHandle();
+  return [this, routine, thread_handle](u32 arg1, u32 arg2, u32 arg3) {
+    // A thread of the host has no guest state, which queuing an APC needs.
+    Post([this, routine, thread_handle, arg1, arg2, arg3] {
+      if (auto thread = runtime_.GetThreadRegistry().FindByHandle(thread_handle)) {
+        thread->EnqueueAPC(routine, arg1, arg2, arg3);
+      }
+    });
+  };
+}
+
 Dispatcher::DPCImpersonationScope Dispatcher::BeginDPCImpersonation(X_KPCR& pcr) {
   DPCImpersonationScope scope;
   scope.previous_irql = pcr.current_irql;

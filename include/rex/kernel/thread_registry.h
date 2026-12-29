@@ -308,6 +308,16 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 2)
   virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<CompletionOptions()> work,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
+
+  /**
+   * Prepares the call of a completion routine on the calling thread, for an operation that ends on
+   * a thread of the host. The routine runs as a user APC, at the next alertable wait of the thread.
+   *
+   * @param routine The guest address of the routine.
+   * @return A function that queues the routine with its 3 arguments. Any thread may call it, and it
+   *         does nothing once the thread of the title has ended.
+   */
+  virtual rex::MoveOnlyFunction<void(u32, u32, u32)> BindCompletionRoutine(u32 routine) = 0;
 };
 
 /** Queues DPCs and runs them one at a time. */

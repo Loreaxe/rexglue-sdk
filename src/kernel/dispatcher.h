@@ -71,6 +71,7 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<CompletionOptions()> work,
                         rex::MoveOnlyFunction<void()> pre = {},
                         rex::MoveOnlyFunction<void()> post = {}) override;
+  rex::MoveOnlyFunction<void(u32, u32, u32)> BindCompletionRoutine(u32 routine) override;
   bool Queue(u32 dpc, u32 arg1, u32 arg2) override;
   bool Remove(u32 dpc) override;
   void Drain() override;
