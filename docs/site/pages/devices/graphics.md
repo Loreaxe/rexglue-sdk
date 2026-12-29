@@ -73,7 +73,7 @@ A driver presents frames through two objects. The graphics provider holds the co
 
 - With a window, the driver creates both in the first `SetSurface` call, when the graphics system starts. If either cannot be created, graphics fails to start.
 - Without a window, the driver creates only the graphics provider, when a game attaches.
-- Without a window and with `gpu.offscreen` on, the driver creates both, as with a window that has no surface. It presents nothing and keeps the last finished frame for `CaptureFrame`.
+- Without a window and with `gpu.offscreen` on, the driver creates both, as with a window that has no surface. It presents nothing and keeps the last finished frame for `CaptureFrame` and `DeliverFrames`.
 
 The graphics system makes the present calls of a driver from one thread, the present thread. The ring buffer and register calls of a Xenos driver come from guest threads. The present thread runs this loop:
 
@@ -100,7 +100,30 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
 
-`IGraphicsSystem::CaptureFrame` copies the last finished frame to host memory as rows of R, G, B and 255. It waits for the host GPU, so do not call it on every frame of a game that must stay fast. It returns false before the first frame and with a driver that cannot copy a frame. The Vulkan driver can. The Direct3D 12 and null drivers cannot.
+`IGraphicsSystem::CaptureFrame` copies the last finished frame to host memory as rows of R, G, B and 255. It waits for the host GPU, so do not call it on every frame of a game that must stay fast. It returns false before the first frame and with a driver that cannot copy a frame. The Vulkan and Direct3D 12 drivers can. The null driver cannot. Do not call it in a loop without a pause: it holds the copy lock while it waits, and the frames of the game wait behind it.
+
+## Showing the Frames in the App
+
+An app that draws its own window can show the frames of the game in it. It turns `gpu.offscreen` on and calls `DeliverFrames(true)`. The driver then copies each finished frame to host memory, and `TakeFrame` gives the newest one, once:
+
+```cpp
+rex::gpu::FrameImage image;
+if (graphics->TakeFrame(image)) {
+  Show(image.width, image.height, image.pixels);
+}
+```
+
+`TakeFrame` does not wait and gives the buffer of the image before back to the driver, so keep one `FrameImage` for all calls. The copy runs on the driver's command thread and waits for the host GPU, so the game pays for it on every frame.
+
+`GetFrameDeliveryCounts` tells why no frame came:
+
+| Count | Meaning |
+|---|---|
+| `frames` | Frames the game ended |
+| `incomplete` | Of these, frames held back because the pipeline of a draw is still being created. See `gpu.vulkan.async_skip_incomplete_frames`. |
+| `failed` | Of these, finished frames that could not be copied |
+
+The counts wrap around, so compare two readings.
 
 ## Reading a Resolve
 

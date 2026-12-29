@@ -27,6 +27,7 @@
 #include <imgui.h>
 
 #include <rex/cli.h>
+#include <rex/gpu/frame_mailbox.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
@@ -68,6 +69,7 @@ struct FakeData {
   std::atomic<rex::u32> write_back_calls{0};
   std::atomic<rex::u32> last_write_index{0};
   std::atomic<rex::u32> last_write_value{0};
+  rex::gpu::FrameMailbox* mailbox = nullptr;
   std::mutex mutex;
   std::vector<std::string> events;
 
@@ -153,6 +155,7 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     return {};
   }
   void DetachTitle() override { g_fake.Log("detach"); }
+  void SetFrameMailbox(rex::gpu::FrameMailbox& mailbox) override { g_fake.mailbox = &mailbox; }
   bool CaptureFrame(rex::gpu::FrameImage& image) override {
     image.width = 1;
     image.height = 1;
@@ -427,6 +430,36 @@ REX_TEST_CASE("CaptureFrame copies the frame of a driver that can", "[gpu]") {
   CHECK(app.GetGraphics().CaptureFrame(image));
   CHECK(image.width == 1);
   CHECK(image.pixels == std::vector<rex::u8>{1, 2, 3, 255});
+  app.Shutdown();
+}
+
+REX_TEST_CASE("TakeFrame gives the frames of a driver while the app wants them", "[gpu]") {
+  g_fake.mailbox = nullptr;
+  GraphicsApp app("fake");
+  REQUIRE(app.StartApp());
+  rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
+  REQUIRE(g_fake.mailbox != nullptr);
+  rex::gpu::FrameImage frame{1, 1, {1, 2, 3, 255}};
+  rex::gpu::FrameImage taken;
+
+  CHECK_FALSE(g_fake.mailbox->Put(frame));
+  CHECK_FALSE(graphics.TakeFrame(taken));
+
+  graphics.DeliverFrames(true);
+  g_fake.mailbox->CountFrame();
+  CHECK(g_fake.mailbox->Put(frame));
+  REQUIRE(graphics.TakeFrame(taken));
+  CHECK(taken.pixels == std::vector<rex::u8>{1, 2, 3, 255});
+  CHECK_FALSE(graphics.TakeFrame(taken));
+  g_fake.mailbox->CountFrame();
+  g_fake.mailbox->CountIncomplete();
+  const rex::gpu::FrameDeliveryCounts counts = graphics.GetFrameDeliveryCounts();
+  CHECK(counts.frames == 2);
+  CHECK(counts.incomplete == 1);
+  CHECK(counts.failed == 0);
+
+  graphics.DeliverFrames(false);
+  CHECK_FALSE(g_fake.mailbox->IsWanted());
   app.Shutdown();
 }
 

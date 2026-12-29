@@ -122,6 +122,29 @@ bool XenosGraphicsDriverBase::CaptureFrame(FrameImage& image) {
   return presenter != nullptr && presenter->CaptureGuestOutput(image);
 }
 
+void XenosGraphicsDriverBase::DeliverFrame(SwapResult result) {
+  if (frame_mailbox_ == nullptr) {
+    return;
+  }
+  frame_mailbox_->CountFrame();
+  if (result == SwapResult::kIncomplete) {
+    frame_mailbox_->CountIncomplete();
+    return;
+  }
+  if (result != SwapResult::kFinished || !frame_mailbox_->IsWanted()) {
+    return;
+  }
+  if (CaptureFrame(delivered_frame_)) {
+    frame_mailbox_->Put(delivered_frame_);
+    return;
+  }
+  frame_mailbox_->CountFailed();
+  if (!delivery_failure_logged_) {
+    delivery_failure_logged_ = true;
+    REXGPU_WARN("A finished frame could not be copied to host memory for the host that wants it");
+  }
+}
+
 bool XenosGraphicsDriverBase::IsVSyncEnabled() const {
   return graphics_settings_ != nullptr ? graphics_settings_->vsync.Get() : true;
 }

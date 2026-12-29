@@ -17,6 +17,8 @@
 #include <cstring>
 #include <format>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,10 +151,14 @@ VulkanPresenter::~VulkanPresenter() {
 #endif
 
   ui_submission_tracker_.Shutdown();
+  capture_submission_tracker_.Shutdown();
   guest_output_image_refresher_submission_tracker_.Shutdown();
 
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
   const VkDevice device = vulkan_device_->GetDevice();
+
+  DestroyCaptureBuffer();
+  objects::DestroyAndNullHandle(dfn.vkDestroyCommandPool, device, capture_command_pool_);
 
   if (paint_context_.swapchain_render_pass != VK_NULL_HANDLE) {
     dfn.vkDestroyRenderPass(device, paint_context_.swapchain_render_pass, nullptr);
@@ -646,7 +652,73 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
   return refresher_succeeded;
 }
 
+bool VulkanPresenter::PrepareCapture(VkDeviceSize size) {
+  // The last capture may have failed with its copy still running.
+  if (!capture_submission_tracker_.AwaitAllSubmissionsCompletion()) {
+    REXUI_FAIL(false, "VulkanPresenter: Failed to await the last guest output capture");
+  }
+  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+  const VkDevice device = vulkan_device_->GetDevice();
+
+  if (capture_command_buffer_ == VK_NULL_HANDLE) {
+    if (capture_command_pool_ == VK_NULL_HANDLE) {
+      VkCommandPoolCreateInfo command_pool_create_info = {};
+      command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+      command_pool_create_info.flags =
+          VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+      command_pool_create_info.queueFamilyIndex = vulkan_device_->GetQueueFamilyGraphicsCompute();
+      if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
+                                  &capture_command_pool_) != VK_SUCCESS) {
+        capture_command_pool_ = VK_NULL_HANDLE;
+        REXUI_FAIL(false,
+                   "VulkanPresenter: Failed to create the guest output capture command pool");
+      }
+    }
+    VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
+    command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    command_buffer_allocate_info.commandPool = capture_command_pool_;
+    command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    command_buffer_allocate_info.commandBufferCount = 1;
+    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
+                                     &capture_command_buffer_) != VK_SUCCESS) {
+      capture_command_buffer_ = VK_NULL_HANDLE;
+      REXUI_FAIL(false,
+                 "VulkanPresenter: Failed to create the guest output capture command buffer");
+    }
+  }
+
+  if (capture_mapping_ != nullptr && capture_buffer_size_ == size) {
+    return true;
+  }
+  DestroyCaptureBuffer();
+  if (!objects::CreateDedicatedAllocationBuffer(
+          vulkan_device_, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, objects::MemoryPurpose::kReadback,
+          capture_buffer_, capture_buffer_memory_)) {
+    capture_buffer_ = VK_NULL_HANDLE;
+    capture_buffer_memory_ = VK_NULL_HANDLE;
+    REXUI_FAIL(false, "VulkanPresenter: Failed to create the guest output capture buffer");
+  }
+  if (dfn.vkMapMemory(device, capture_buffer_memory_, 0, VK_WHOLE_SIZE, 0, &capture_mapping_) !=
+      VK_SUCCESS) {
+    DestroyCaptureBuffer();
+    REXUI_FAIL(false, "VulkanPresenter: Failed to map the guest output capture buffer");
+  }
+  capture_buffer_size_ = size;
+  return true;
+}
+
+void VulkanPresenter::DestroyCaptureBuffer() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+  const VkDevice device = vulkan_device_->GetDevice();
+  // Freeing the memory also unmaps it.
+  capture_mapping_ = nullptr;
+  capture_buffer_size_ = 0;
+  objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, capture_buffer_);
+  objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, capture_buffer_memory_);
+}
+
 bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
+  std::lock_guard capture_lock(capture_mutex_);
   std::shared_ptr<GuestOutputImage> guest_output_image;
   {
     u32 mailbox_index;
@@ -667,44 +739,16 @@ bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
   const VkExtent2D extent = guest_output_image->GetExtent();
   const size_t pixel_count = static_cast<size_t>(extent.width) * extent.height;
 
-  VkBuffer buffer = VK_NULL_HANDLE;
-  VkDeviceMemory buffer_memory = VK_NULL_HANDLE;
-  if (!objects::CreateDedicatedAllocationBuffer(
-          vulkan_device_, static_cast<VkDeviceSize>(sizeof(u32) * pixel_count),
-          VK_BUFFER_USAGE_TRANSFER_DST_BIT, objects::MemoryPurpose::kReadback, buffer,
-          buffer_memory)) {
-    REXUI_FAIL(false, "VulkanPresenter: Failed to create the guest output capture buffer");
+  if (!PrepareCapture(static_cast<VkDeviceSize>(sizeof(u32) * pixel_count))) {
+    return false;
   }
-  // Freeing the memory also unmaps it.
-  const ScopeGuard buffer_guard([&dfn, device, buffer, buffer_memory] {
-    dfn.vkDestroyBuffer(device, buffer, nullptr);
-    dfn.vkFreeMemory(device, buffer_memory, nullptr);
-  });
+  const VkBuffer buffer = capture_buffer_;
+  const VkCommandBuffer command_buffer = capture_command_buffer_;
 
-  VkCommandPoolCreateInfo command_pool_create_info = {};
-  command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-  command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-  command_pool_create_info.queueFamilyIndex = vulkan_device_->GetQueueFamilyGraphicsCompute();
-  VkCommandPool command_pool = VK_NULL_HANDLE;
-  if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr, &command_pool) !=
-      VK_SUCCESS) {
-    REXUI_FAIL(false, "VulkanPresenter: Failed to create the guest output capture command pool");
-  }
-  const ScopeGuard command_pool_guard(
-      [&dfn, device, command_pool] { dfn.vkDestroyCommandPool(device, command_pool, nullptr); });
-
-  VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
-  command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  command_buffer_allocate_info.commandPool = command_pool;
-  command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  command_buffer_allocate_info.commandBufferCount = 1;
-  VkCommandBuffer command_buffer = VK_NULL_HANDLE;
   VkCommandBufferBeginInfo command_buffer_begin_info = {};
   command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info, &command_buffer) !=
-          VK_SUCCESS ||
-      dfn.vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+  if (dfn.vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info) != VK_SUCCESS) {
     REXUI_FAIL(false, "VulkanPresenter: Failed to begin the guest output capture command buffer");
   }
 
@@ -749,11 +793,9 @@ bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
     REXUI_FAIL(false, "VulkanPresenter: Failed to end the guest output capture command buffer");
   }
 
-  // Declared after the guards, so it waits for the GPU before they destroy what the copy uses.
-  VulkanSubmissionTracker submission_tracker(vulkan_device_);
   {
     VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
-        submission_tracker.AcquireFenceToAdvanceSubmission());
+        capture_submission_tracker_.AcquireFenceToAdvanceSubmission());
     VkSubmitInfo submit_info = {};
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit_info.commandBufferCount = 1;
@@ -770,18 +812,14 @@ bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
       REXUI_FAIL(false, "VulkanPresenter: Failed to submit the guest output capture");
     }
   }
-  if (!submission_tracker.AwaitAllSubmissionsCompletion()) {
+  if (!capture_submission_tracker_.AwaitAllSubmissionsCompletion()) {
     REXUI_FAIL(false, "VulkanPresenter: Failed to await the guest output capture");
   }
 
-  void* mapping = nullptr;
-  if (dfn.vkMapMemory(device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
-    REXUI_FAIL(false, "VulkanPresenter: Failed to map the guest output capture buffer");
-  }
   // Cached memory is not always coherent.
   VkMappedMemoryRange range = {};
   range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-  range.memory = buffer_memory;
+  range.memory = capture_buffer_memory_;
   range.size = VK_WHOLE_SIZE;
   if (dfn.vkInvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) {
     REXUI_FAIL(false, "VulkanPresenter: Failed to read the guest output capture buffer");
@@ -791,10 +829,8 @@ bool VulkanPresenter::CaptureGuestOutput(FrameImage& image_out) {
   image_out.height = extent.height;
   image_out.pixels.resize(sizeof(u32) * pixel_count);
   static_assert(kGuestOutputFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
-  const auto* const source = static_cast<const u32*>(mapping);
-  for (size_t i = 0; i < pixel_count; ++i) {
-    UnpackRGB10(source[i], &image_out.pixels[i * 4]);
-  }
+  UnpackRGB10(std::span(static_cast<const u32*>(capture_mapping_), pixel_count),
+              image_out.pixels.data());
   return true;
 }
 

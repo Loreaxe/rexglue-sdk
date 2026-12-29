@@ -1878,6 +1878,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     }
     REX_PERF_INC("frames_skipped_incomplete");
     EndSubmission(true);
+    graphics_system_->DeliverFrame(XenosGraphicsDriverBase::SwapResult::kIncomplete);
     return;
   }
 
@@ -1982,7 +1983,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
   TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
 
-  presenter->RefreshGuestOutput(
+  const bool refreshed = presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
        swap_post_effect,
@@ -2471,6 +2472,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
 
   // The frame ends even without presenting, otherwise per frame resources leak.
   EndSubmission(true);
+  graphics_system_->DeliverFrame(refreshed ? XenosGraphicsDriverBase::SwapResult::kFinished
+                                           : XenosGraphicsDriverBase::SwapResult::kNoImage);
 }
 
 bool VulkanCommandProcessor::PushBufferMemoryBarrier(

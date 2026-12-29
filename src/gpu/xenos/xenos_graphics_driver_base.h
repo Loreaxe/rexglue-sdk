@@ -81,6 +81,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   [[nodiscard]] bool BeginPresent() override;
   void EndPresent() override;
   [[nodiscard]] bool CaptureFrame(FrameImage& image) override;
+  void SetFrameMailbox(FrameMailbox& mailbox) override { frame_mailbox_ = &mailbox; }
   void RenderOverlays(ImDrawData& draw_data) override;
   void InitializeRingBuffer(u32 address, u32 size_log2) override;
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
@@ -104,6 +105,21 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   /** Reports a finished swap to WaitForFrame. Command processor thread only. */
   void NotifySwap();
+
+  enum class SwapResult : u8 {
+    /** The presenter has no new image of the frame. */
+    kNoImage,
+    /** The frame is held back, as it skipped draws whose pipelines are not ready. */
+    kIncomplete,
+    /** The presenter has the frame, and all its work is submitted. */
+    kFinished,
+  };
+
+  /**
+   * Counts a frame of the title and puts it in the frame mailbox while it is wanted, which waits
+   * for the host GPU. Command processor thread only.
+   */
+  void DeliverFrame(SwapResult result);
 
   xenos::RegisterFile* GetRegisterFile() { return &register_file_; }
   CommandProcessor* GetCommandProcessor() const { return command_processor_.get(); }
@@ -186,6 +202,10 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   ResolveReads resolve_reads_;
 
  private:
+  FrameMailbox* frame_mailbox_ = nullptr;
+  /** The frame on its way to the mailbox. Command processor thread only. */
+  FrameImage delivered_frame_;
+  bool delivery_failure_logged_ = false;
   std::unique_ptr<XenosPresentation> presentation_;
 
   std::atomic_flag host_gpu_loss_reported_;

@@ -39,6 +39,9 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
   [[nodiscard]] bool CaptureFrame(FrameImage& image) override;
+  void DeliverFrames(bool deliver) override;
+  [[nodiscard]] bool TakeFrame(FrameImage& image) override;
+  FrameDeliveryCounts GetFrameDeliveryCounts() const override;
   void ExpectResolveRead(u32 physical_address, ResolveRead read, u32 command_address) override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,

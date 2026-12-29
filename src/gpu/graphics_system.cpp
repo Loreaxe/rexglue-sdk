@@ -81,6 +81,18 @@ bool GraphicsSystem::CaptureFrame(FrameImage& image) {
   return state_->driver != nullptr && state_->driver->CaptureFrame(image);
 }
 
+void GraphicsSystem::DeliverFrames(bool deliver) {
+  state_->frame_mailbox.Want(deliver);
+}
+
+bool GraphicsSystem::TakeFrame(FrameImage& image) {
+  return state_->frame_mailbox.Take(image);
+}
+
+FrameDeliveryCounts GraphicsSystem::GetFrameDeliveryCounts() const {
+  return state_->frame_mailbox.GetCounts();
+}
+
 void GraphicsSystem::ExpectResolveRead(u32 physical_address, ResolveRead read,
                                        u32 command_address) {
   if (state_->xenos != nullptr) {
@@ -148,6 +160,7 @@ Result<void> GraphicsSystem::Start(rex::gpu::IGraphicsDriver* graphics_driver) {
     state.xenos = nullptr;
     return {};
   }
+  graphics_driver->SetFrameMailbox(state.frame_mailbox);
   state.xenos = graphics_driver->AsXenos();
   state.present_finished = false;
   state.present_thread = std::jthread([&state](const std::stop_token& stop) {

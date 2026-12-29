@@ -13,6 +13,7 @@
 #include <string>
 
 #include <rex/gpu/frame_image.h>
+#include <rex/gpu/frame_mailbox.h>
 #include <rex/gpu/resolve_read.h>
 #include <rex/module.h>
 #include <rex/platform.h>
@@ -40,7 +41,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
       kInitOnly);
   REX_SETTING(bool, offscreen, false,
               "Keep the finished frames of an app without a window, which IGraphicsSystem::"
-              "CaptureFrame then copies",
+              "CaptureFrame and TakeFrame then copy",
               kInitOnly);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
@@ -61,7 +62,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 7)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -87,6 +88,26 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
    *         cannot copy it.
    */
   [[nodiscard]] virtual bool CaptureFrame(FrameImage& image) = 0;
+
+  /**
+   * Starts or stops the delivery of every finished title frame, for a host that shows the title in
+   * its own renderer. The driver copies each frame as the title ends it, and TakeFrame gives the
+   * newest. Off at start. An app without a window needs gpu.offscreen. Any thread.
+   *
+   * @param deliver True to have the frames delivered.
+   */
+  virtual void DeliverFrames(bool deliver) = 0;
+
+  /**
+   * Takes the newest delivered frame, once. It does not wait. One thread at a time.
+   *
+   * @param image Receives the frame. Its buffer goes back to the driver for a later frame.
+   * @return False when no frame came since the last call, and the image is unchanged.
+   */
+  [[nodiscard]] virtual bool TakeFrame(FrameImage& image) = 0;
+
+  /** Returns what became of the frames, to tell why none came. Any thread. */
+  virtual FrameDeliveryCounts GetFrameDeliveryCounts() const = 0;
 
   /**
    * States that the title's CPU reads the next resolve covering an address. The driver then copies

@@ -12,6 +12,7 @@
 
 #include <rex/driver.h>
 #include <rex/gpu/frame_image.h>
+#include <rex/gpu/frame_mailbox.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
 #include <rex/guest.h>
@@ -107,6 +108,15 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
     (void)image;
     return false;
   }
+
+  /**
+   * Gives the driver the mailbox of IGraphicsSystem::DeliverFrames. Called before AttachTitle. The
+   * driver counts each frame the title ends and puts the finished ones while they are wanted. The
+   * default ignores it.
+   *
+   * @param mailbox The mailbox, which outlives the driver.
+   */
+  virtual void SetFrameMailbox(FrameMailbox& mailbox) { (void)mailbox; }
 };
 
 }  // namespace rex::gpu

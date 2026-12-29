@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -74,6 +75,7 @@ class VulkanPresenter final : public Presenter {
         vulkan_device_(vulkan_device),
         ui_samplers_(ui_samplers),
         guest_output_image_refresher_submission_tracker_(vulkan_device),
+        capture_submission_tracker_(vulkan_device),
         ui_submission_tracker_(vulkan_device),
         paint_context_(vulkan_device) {
     REX_ASSERT(vulkan_device != nullptr);
@@ -413,6 +415,10 @@ class VulkanPresenter final : public Presenter {
 
   bool InitializeSurfaceIndependent();
 
+  /** Makes the objects of a capture of that many bytes, with no copy of an older one running. */
+  [[nodiscard]] bool PrepareCapture(VkDeviceSize size);
+  void DestroyCaptureBuffer();
+
   [[nodiscard]] VkPipeline CreateGuestOutputPaintPipeline(GuestOutputPaintEffect effect,
                                                           VkRenderPass render_pass);
 
@@ -432,6 +438,19 @@ class VulkanPresenter final : public Presenter {
   u64 guest_output_image_next_version_ = 0;
   std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;
   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
+
+  /**
+   * What CaptureGuestOutput copies with, kept from one capture to the next, as a host may take each
+   * frame. The mutex guards all of it.
+   */
+  std::mutex capture_mutex_;
+  VulkanSubmissionTracker capture_submission_tracker_;
+  VkCommandPool capture_command_pool_ = VK_NULL_HANDLE;
+  VkCommandBuffer capture_command_buffer_ = VK_NULL_HANDLE;
+  VkBuffer capture_buffer_ = VK_NULL_HANDLE;
+  VkDeviceMemory capture_buffer_memory_ = VK_NULL_HANDLE;
+  VkDeviceSize capture_buffer_size_ = 0;
+  void* capture_mapping_ = nullptr;
 
   /** UI submission tracker whose submission index may be given to UI drawers. UI thread only. */
   VulkanSubmissionTracker ui_submission_tracker_;

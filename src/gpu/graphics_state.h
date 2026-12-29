@@ -60,6 +60,8 @@ struct GraphicsSystem::State {
   /** Held while a frame is copied and while the driver changes, so none is stopped in a copy. */
   std::mutex capture_mutex;
 
+  FrameMailbox frame_mailbox;
+
   std::mutex hook_mutex;
   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
 

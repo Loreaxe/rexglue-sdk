@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include <rex/types.h>
@@ -32,6 +33,19 @@ constexpr void UnpackRGB10(u32 pixel, u8* out) {
     out[i] = static_cast<u8>((((pixel >> (i * 10)) & 0x3FF) * 255 + 511) / 1023);
   }
   out[3] = 255;
+}
+
+/**
+ * Converts a row or a whole picture of such pixels.
+ *
+ * @param pixels The packed pixels.
+ * @param out Receives 4 bytes for each pixel.
+ */
+constexpr void UnpackRGB10(std::span<const u32> pixels, u8* out) {
+  for (const u32 pixel : pixels) {
+    UnpackRGB10(pixel, out);
+    out += 4;
+  }
 }
 
 }  // namespace rex::gpu
