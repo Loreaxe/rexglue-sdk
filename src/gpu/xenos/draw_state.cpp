@@ -1248,12 +1248,16 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_gamma_to_linear = static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
                                 xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                             copy_dest_coordinate_info.is_copy_command_convert;
+  const auto source_format = static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format);
+  const auto dest_format = static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format);
   if (is_depth ||
-      (!copy_dest_info.copy_dest_exp_bias && !is_gamma_to_linear &&
+      (!is_gamma_to_linear &&
        xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
-       xenos::IsColorResolveFormatBitwiseEquivalent(
-           static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)))) {
+       ((!copy_dest_info.copy_dest_exp_bias &&
+         xenos::IsColorResolveFormatBitwiseEquivalent(source_format, dest_format)) ||
+        xenos::IsColorResolveOfStoredIntegers(source_format, dest_format,
+                                              copy_dest_info.copy_dest_number,
+                                              copy_dest_info.copy_dest_exp_bias)))) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;

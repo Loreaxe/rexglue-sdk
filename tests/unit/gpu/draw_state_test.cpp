@@ -102,7 +102,10 @@ rex::gpu::draw_state::ResolveRequest Resolve(
     rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex,
     rex::xenos::CopyCommand command = rex::xenos::CopyCommand::kRaw,
     rex::xenos::ColorRenderTargetFormat source_format =
-        rex::xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+        rex::xenos::ColorRenderTargetFormat::k_8_8_8_8,
+    rex::xenos::SurfaceNumberFormat number =
+        rex::xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction,
+    rex::i32 exp_bias = 0) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -138,6 +141,8 @@ rex::gpu::draw_state::ResolveRequest Resolve(
   Write(*regs, color_info);
   reg::RB_COPY_DEST_INFO dest_info{};
   dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
+  dest_info.copy_dest_number = number;
+  dest_info.copy_dest_exp_bias = exp_bias;
   Write(*regs, dest_info);
   reg::RB_COPY_DEST_PITCH dest_pitch{};
   dest_pitch.copy_dest_pitch = 1024;
@@ -216,6 +221,40 @@ REX_TEST_CASE("A resolve of one gamma sample copies the bits only without the co
       CHECK((constants.dest_relative.dest_coordinate_info.is_copy_command_convert != 0) ==
             is_convert);
     }
+  }
+}
+
+REX_TEST_CASE("A resolve of the integers a 16 bit fixed point target stores copies the bits",
+              "[gpu]") {
+  using rex::gpu::draw_state::ResolveCopyShaderIndex;
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::SurfaceNumberFormat;
+  struct Case {
+    ColorRenderTargetFormat source;
+    SurfaceNumberFormat number;
+    rex::i32 exp_bias;
+    ResolveCopyShaderIndex shader;
+  };
+  for (const Case& test :
+       {Case{ColorRenderTargetFormat::k_16_16_16_16, SurfaceNumberFormat::kSignedInteger, 10,
+             ResolveCopyShaderIndex::kFast64bpp1x2xMSAA},
+        Case{ColorRenderTargetFormat::k_16_16_16_16, SurfaceNumberFormat::kSignedInteger, 0,
+             ResolveCopyShaderIndex::kFull64bpp},
+        Case{ColorRenderTargetFormat::k_16_16_16_16, SurfaceNumberFormat::kUnsignedInteger, 10,
+             ResolveCopyShaderIndex::kFull64bpp},
+        Case{ColorRenderTargetFormat::k_16_16_16_16, SurfaceNumberFormat::kSignedRepeatingFraction,
+             10, ResolveCopyShaderIndex::kFull64bpp},
+        Case{ColorRenderTargetFormat::k_16_16_16_16_FLOAT, SurfaceNumberFormat::kSignedInteger, 10,
+             ResolveCopyShaderIndex::kFull64bpp}}) {
+    CAPTURE(static_cast<rex::u32>(test.source), static_cast<rex::u32>(test.number), test.exp_bias);
+    const rex::gpu::draw_state::ResolveRequest info =
+        Resolve(rex::xenos::TextureFormat::k_16_16_16_16, 0, kCopyDestBase,
+                rex::xenos::FetchConstantType::kVertex, rex::xenos::CopyCommand::kRaw, test.source,
+                test.number, test.exp_bias);
+    rex::gpu::draw_state::ResolveCopyShaderConstants constants;
+    rex::u32 group_count_x = 0;
+    rex::u32 group_count_y = 0;
+    CHECK(info.GetCopyShader(1, 1, constants, group_count_x, group_count_y) == test.shader);
   }
 }
 

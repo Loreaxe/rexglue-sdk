@@ -362,6 +362,25 @@ constexpr bool IsColorResolveFormatBitwiseEquivalent(ColorRenderTargetFormat ren
   }
 }
 
+/**
+ * Reports whether a resolve writes the integers that a k_16_16_16_16 render target stores.
+ *
+ * The render target holds signed fixed point numbers with 10 fraction bits. An exponent bias of 10
+ * moves every fraction bit into the integer, so the signed integers written are the stored ones.
+ * Through floats, a host format whose largest value is not a power of two changes some of them.
+ *
+ * @param number The number format the resolve writes.
+ * @param exp_bias The exponent bias of the resolve, with any correction for the host range.
+ * @return True when the resolve is a bitwise copy.
+ */
+constexpr bool IsColorResolveOfStoredIntegers(ColorRenderTargetFormat render_target_format,
+                                              ColorFormat color_format, SurfaceNumberFormat number,
+                                              i32 exp_bias) {
+  return render_target_format == ColorRenderTargetFormat::k_16_16_16_16 &&
+         color_format == ColorFormat::k_16_16_16_16 &&
+         number == SurfaceNumberFormat::kSignedInteger && exp_bias == 10;
+}
+
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class VertexFormat : u32 {
   kUndefined = 0,
