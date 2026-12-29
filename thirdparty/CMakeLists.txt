@@ -89,7 +89,7 @@ target_include_directories(
 # simde - SIMD Everywhere (header-only, git submodule)
 add_library(simde INTERFACE)
 target_include_directories(
-  simde
+  simde SYSTEM
   INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/simde>
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/simde/simde>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
