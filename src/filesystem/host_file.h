@@ -86,7 +86,7 @@ class HostFile : public NonCopyable {
   /**
    * @param offset Byte offset in the file.
    * @param buffer Source bytes.
-   * @return The bytes written, or kIO.
+   * @return The size of the buffer, or kIO when the host did not take all of it.
    */
   [[nodiscard]] Result<size_t> Write(u64 offset, std::span<const u8> buffer);
 

@@ -141,11 +141,24 @@ Result<size_t> HostFile::Read(u64 offset, std::span<u8> buffer) {
 }
 
 Result<size_t> HostFile::Write(u64 offset, std::span<const u8> buffer) {
-  const ssize_t count = pwrite(native_, buffer.data(), buffer.size(), static_cast<off_t>(offset));
-  if (count < 0) {
-    return Err<size_t>(HostError("write", path_));
+  // A full disk takes the part that still fits and reports a success, so the rest is asked for again
+  // and gets the error.
+  size_t total = 0;
+  while (total < buffer.size()) {
+    const ssize_t count = pwrite(native_, buffer.data() + total, buffer.size() - total,
+                                 static_cast<off_t>(offset + total));
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      if (count == 0) {
+        errno = ENOSPC;
+      }
+      return Err<size_t>(HostError("write", path_));
+    }
+    total += static_cast<size_t>(count);
   }
-  return static_cast<size_t>(count);
+  return total;
 }
 
 Result<void> HostFile::SetLength(u64 length) {
