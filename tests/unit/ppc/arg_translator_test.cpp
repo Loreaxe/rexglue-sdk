@@ -206,6 +206,8 @@ void StoreDoubleWord(u32 address, u64 value) {
   *rex::memory::GuestPtr<rex::be_u64*>(g_test_memory, address) = value;
 }
 
+enum class Color : u8 { kRed = 3 };
+
 struct Six {
   rex::be_u16 a;
   rex::be_u16 b;
@@ -283,6 +285,9 @@ REX_TEST_CASE("Small and signed arguments convert through the low word", "[ppc][
   ArgTranslator::SetValue(ctx, g_test_memory, arg, i64{-6});
   CHECK(ctx.r3.s64 == -6);
   CHECK(ArgTranslator::GetValue<i64>(ctx, g_test_memory, arg) == -6);
+  ArgTranslator::SetValue(ctx, g_test_memory, arg, Color::kRed);
+  CHECK(ctx.r3.u64 == 3);
+  CHECK(ArgTranslator::GetValue<Color>(ctx, g_test_memory, arg) == Color::kRed);
   ArgTranslator::SetValue(ctx, g_test_memory, arg, true);
   CHECK(ctx.r3.u64 == 1);
 }

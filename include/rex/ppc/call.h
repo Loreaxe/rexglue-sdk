@@ -127,75 +127,75 @@ struct ArgPlace {
   bool stack = false; /**< Whether any part lies in stack memory. */
 };
 
+namespace detail {
+
+/** The integer argument registers in order. */
+inline constexpr std::array kIntegerArgumentRegisters = {
+    &PPCContext::r3, &PPCContext::r4, &PPCContext::r5, &PPCContext::r6,
+    &PPCContext::r7, &PPCContext::r8, &PPCContext::r9, &PPCContext::r10,
+};
+
+/** The float argument registers in order. */
+inline constexpr std::array kFloatArgumentRegisters = {
+    &PPCContext::f1,  &PPCContext::f2,  &PPCContext::f3,  &PPCContext::f4, &PPCContext::f5,
+    &PPCContext::f6,  &PPCContext::f7,  &PPCContext::f8,  &PPCContext::f9, &PPCContext::f10,
+    &PPCContext::f11, &PPCContext::f12, &PPCContext::f13,
+};
+
+/** Offset of the 32 bit value inside an 8 byte big endian slot. */
+inline constexpr u32 kLowWordOffset = sizeof(u32);
+
+/** A type the guest sees as a 32 bit address. */
+template <typename T>
+concept GuestAddressType = std::is_pointer_v<T> || std::is_null_pointer_v<T> || MappedPtrType<T>;
+
+/** Bytes of a host type in the guest, where every address has 4. */
+template <typename T>
+inline constexpr size_t kGuestSize = GuestAddressType<T> ? sizeof(u32) : sizeof(T);
+
+/**
+ * Converts a value to the content of an integer register. Signed types sign extend and pointers
+ * become guest addresses, 0 for null.
+ */
+template <typename T>
+constexpr u64 ToRegister([[maybe_unused]] const u8* base, const T& value) noexcept {
+  if constexpr (std::is_null_pointer_v<T>) {
+    return 0;
+  } else if constexpr (MappedPtrType<T>) {
+    return value.GetGuestAddress();
+  } else if constexpr (std::is_pointer_v<T>) {
+    return rex::memory::HostPtrToGuest(base, reinterpret_cast<const void*>(value));
+  } else {
+    return static_cast<u64>(value);
+  }
+}
+
+}  // namespace detail
+
 /** Reads and writes function arguments in the guest calling convention. */
 struct ArgTranslator {
   /** Number of integer argument registers, r3 to r10. */
-  static constexpr size_t kIntegerRegisters = 8;
+  static constexpr size_t kIntegerRegisters = detail::kIntegerArgumentRegisters.size();
   /** Number of float argument registers, f1 to f13. */
-  static constexpr size_t kFloatRegisters = 13;
+  static constexpr size_t kFloatRegisters = detail::kFloatArgumentRegisters.size();
   /** Number of vector argument registers, v1 to v13. */
   static constexpr size_t kVectorRegisters = 13;
 
   /**
-   * Returns the integer argument register for an argument image slot. The register is r3 for slot 0
-   * through r10 for slot 7.
-   *
-   * @param slot The slot, under kIntegerRegisters.
+   * @param slot The argument slot, under kIntegerRegisters. A larger one gives the last register.
+   * @return r3 for slot 0 through r10 for slot 7.
    */
   static constexpr PPCRegister& GetIntegerRegister(PPCContext& ctx, size_t slot) noexcept {
-    switch (slot) {
-      case 0:
-        return ctx.r3;
-      case 1:
-        return ctx.r4;
-      case 2:
-        return ctx.r5;
-      case 3:
-        return ctx.r6;
-      case 4:
-        return ctx.r7;
-      case 5:
-        return ctx.r8;
-      case 6:
-        return ctx.r9;
-      default:
-        return ctx.r10;
-    }
+    return ctx.*detail::kIntegerArgumentRegisters[std::min(slot, kIntegerRegisters - 1)];
   }
 
   /**
-   * @param ordinal The float argument index, under kFloatRegisters.
+   * @param ordinal The float argument index, under kFloatRegisters. A larger one gives the last
+   *        register.
    * @return f1 for index 0 through f13 for index 12.
    */
   static constexpr PPCRegister& GetFloatRegister(PPCContext& ctx, size_t ordinal) noexcept {
-    switch (ordinal) {
-      case 0:
-        return ctx.f1;
-      case 1:
-        return ctx.f2;
-      case 2:
-        return ctx.f3;
-      case 3:
-        return ctx.f4;
-      case 4:
-        return ctx.f5;
-      case 5:
-        return ctx.f6;
-      case 6:
-        return ctx.f7;
-      case 7:
-        return ctx.f8;
-      case 8:
-        return ctx.f9;
-      case 9:
-        return ctx.f10;
-      case 10:
-        return ctx.f11;
-      case 11:
-        return ctx.f12;
-      default:
-        return ctx.f13;
-    }
+    return ctx.*detail::kFloatArgumentRegisters[std::min(ordinal, kFloatRegisters - 1)];
   }
 
   /**
@@ -219,51 +219,51 @@ struct ArgTranslator {
   }
 
   /**
-   * Reads an integer argument from its register or its stack slot.
+   * Reads an integer argument.
    *
-   * @tparam Bytes The argument width in bytes, 4 or 8.
-   * @return The argument, zero extended.
+   * @tparam Bytes The size of the argument, 8 for the whole slot. Up to 4 reads the low word.
+   * @param slot The argument slot, counted from 0.
+   * @return The value, zero extended.
    */
   template <size_t Bytes = sizeof(u32)>
   static constexpr u64 GetIntegerArgumentValue(const PPCContext& ctx, u8* base,
                                                size_t slot) noexcept {
-    if constexpr (Bytes == sizeof(u64)) {
-      if (slot < kIntegerRegisters) {
-        return GetIntegerRegister(const_cast<PPCContext&>(ctx), slot).u64;
-      }
-      return *rex::memory::GuestPtr<be_u64*>(base, GetStackSlotAddress(ctx, slot));
+    constexpr bool kWholeSlot = Bytes > sizeof(u32);
+    if (slot < kIntegerRegisters) {
+      const PPCRegister& source = ctx.*detail::kIntegerArgumentRegisters[slot];
+      return kWholeSlot ? source.u64 : source.u32;
+    }
+    const u32 address = GetStackSlotAddress(ctx, slot);
+    if constexpr (kWholeSlot) {
+      return *rex::memory::GuestPtr<const be_u64*>(base, address);
     } else {
-      if (slot < kIntegerRegisters) {
-        return GetIntegerRegister(const_cast<PPCContext&>(ctx), slot).u32;
-      }
-      return *rex::memory::GuestPtr<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4);
+      return *rex::memory::GuestPtr<const be_u32*>(base, address + detail::kLowWordOffset);
     }
   }
 
   /**
-   * Reads a float argument from its register or its stack slot.
+   * Reads a float argument from its register, or from its stack slot when it has none.
    *
-   * @param single True when the argument is a 4 byte float.
-   * @return The argument widened to a double.
+   * @param single Whether the argument is an f32, which a stack slot holds in its low word.
    */
   static f64 GetFloatArgumentValue(const PPCContext& ctx, u8* base, const ArgPlace& arg,
                                    bool single) noexcept {
     if (arg.fpr >= 0) {
-      return GetFloatRegister(const_cast<PPCContext&>(ctx), static_cast<size_t>(arg.fpr)).f64;
+      return (ctx.*detail::kFloatArgumentRegisters[static_cast<size_t>(arg.fpr)]).f64;
     }
-    const u32 address = GetStackSlotAddress(ctx, arg.slot);
     if (single) {
       return std::bit_cast<f32>(
-          static_cast<u32>(*rex::memory::GuestPtr<be_u32*>(base, address + 4)));
+          static_cast<u32>(GetIntegerArgumentValue<sizeof(f32)>(ctx, base, arg.slot)));
     }
-    return std::bit_cast<f64>(static_cast<u64>(*rex::memory::GuestPtr<be_u64*>(base, address)));
+    return std::bit_cast<f64>(GetIntegerArgumentValue<sizeof(f64)>(ctx, base, arg.slot));
   }
 
   /**
-   * Writes an integer argument to its register or its stack slot.
+   * Writes an integer argument.
    *
-   * @tparam Bytes The argument width in bytes, 4 or 8.
-   * @param value Value to write. A 4 byte value goes to the low word of a stack slot.
+   * @tparam Bytes The size of the argument, 8 for the whole slot. Up to 4 writes only the low word
+   *         of a stack slot. A register always takes all 64 bits.
+   * @param slot The argument slot, counted from 0.
    */
   template <size_t Bytes = sizeof(u32)>
   static constexpr void SetIntegerArgumentValue(PPCContext& ctx, u8* base, size_t slot,
@@ -272,30 +272,32 @@ struct ArgTranslator {
       GetIntegerRegister(ctx, slot).u64 = value;
       return;
     }
-    if constexpr (Bytes == sizeof(u64)) {
-      *rex::memory::GuestPtr<be_u64*>(base, GetStackSlotAddress(ctx, slot)) = value;
+    const u32 address = GetStackSlotAddress(ctx, slot);
+    if constexpr (Bytes > sizeof(u32)) {
+      *rex::memory::GuestPtr<be_u64*>(base, address) = value;
     } else {
-      *rex::memory::GuestPtr<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4) =
+      *rex::memory::GuestPtr<be_u32*>(base, address + detail::kLowWordOffset) =
           static_cast<u32>(value);
     }
   }
 
   /**
-   * Writes a float argument to its register, and to its stack slot when its slot is past r10.
+   * Writes a float argument to its register and its stack slot, whichever of the two it has.
    *
-   * @param single True when the argument is a 4 byte float.
+   * @param single Whether the argument is an f32, which a stack slot holds in its low word.
    */
   static void SetFloatArgumentValue(PPCContext& ctx, u8* base, const ArgPlace& arg, f64 value,
                                     bool single) noexcept {
-    if (arg.fpr >= 0) {
+    const bool in_register = arg.fpr >= 0;
+    if (in_register) {
       GetFloatRegister(ctx, static_cast<size_t>(arg.fpr)).f64 = value;
-      if (!arg.stack) {
-        return;
-      }
+    }
+    if (in_register && !arg.stack) {
+      return;
     }
     const u32 address = GetStackSlotAddress(ctx, arg.slot);
     if (single) {
-      *rex::memory::GuestPtr<be_u32*>(base, address + 4) =
+      *rex::memory::GuestPtr<be_u32*>(base, address + detail::kLowWordOffset) =
           std::bit_cast<u32>(static_cast<f32>(value));
     } else {
       *rex::memory::GuestPtr<be_u64*>(base, address) = std::bit_cast<u64>(value);
@@ -417,10 +419,10 @@ struct ArgTranslator {
     return GetVectorArgumentValue(ctx, base, arg);
   }
 
-  /** Reads an integer or float argument. */
+  /** Reads a float, integer, bool or enum argument. */
   template <PlainType T>
   static constexpr T GetValue(PPCContext& ctx, u8* base, const ArgPlace& arg) noexcept {
-    if constexpr (is_float_v<T>) {
+    if constexpr (FloatType<T>) {
       return static_cast<T>(GetFloatArgumentValue(ctx, base, arg, std::is_same_v<T, f32>));
     } else {
       return static_cast<T>(GetIntegerArgumentValue<sizeof(T)>(ctx, base, arg.slot));
@@ -447,33 +449,22 @@ struct ArgTranslator {
   template <typename T>
     requires std::is_pointer_v<T>
   static constexpr T GetPointerValue(u64 value, u8* base) noexcept {
-    const u32 guest_addr = static_cast<u32>(value);
-    if (guest_addr == 0) {
-      return nullptr;
-    }
-    return rex::memory::GuestPtr<T>(base, guest_addr);
+    const auto address = static_cast<u32>(value);
+    return address != 0 ? rex::memory::GuestPtr<T>(base, address) : nullptr;
   }
 
   /** Writes an argument of any supported type. */
   template <typename T>
   static constexpr void SetValue(PPCContext& ctx, u8* base, const ArgPlace& arg, T value) noexcept {
-    if constexpr (is_float_v<T>) {
+    if constexpr (FloatType<T>) {
       SetFloatArgumentValue(ctx, base, arg, value, std::is_same_v<T, f32>);
     } else if constexpr (VectorType<T>) {
       SetVectorArgumentValue(ctx, base, arg, value);
     } else if constexpr (ByValueType<T>) {
       SetByValueArgumentValue(ctx, base, arg, value);
-    } else if constexpr (MappedPtrType<T>) {
-      SetIntegerArgumentValue(ctx, base, arg.slot, value.GetGuestAddress());
-    } else if constexpr (std::is_null_pointer_v<T>) {
-      SetIntegerArgumentValue(ctx, base, arg.slot, 0);
-    } else if constexpr (std::is_pointer_v<T>) {
-      SetIntegerArgumentValue(
-          ctx, base, arg.slot,
-          rex::memory::HostPtrToGuest(base, reinterpret_cast<const void*>(value)));
     } else {
-      SetIntegerArgumentValue<(sizeof(T) > sizeof(u32)) ? sizeof(u64) : sizeof(u32)>(
-          ctx, base, arg.slot, value);
+      SetIntegerArgumentValue<detail::kGuestSize<T>>(ctx, base, arg.slot,
+                                                     detail::ToRegister(base, value));
     }
   }
 };
