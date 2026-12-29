@@ -406,7 +406,7 @@ This setting exists while the `rexxam` SDK module is connected. Declared by `Net
 
 ### rexnet
 
-These settings exist while the `rexxam` SDK module is connected, in an SDK built with `REXGLUE_ENABLE_REXNET`. Declared by `RexNetSettings`, which `rexxam` adds to the registry in `Connect`. RexNet reads them when the game starts its network, except `rexnet.syslink`, which it reads on each use.
+These settings exist while the `rexxam` SDK module is connected, in an SDK built with `REXGLUE_ENABLE_REXNET`. Declared by `RexNetSettings`, which `rexxam` adds to the registry in `Connect`. RexNet reads them when the game starts its network, except `rexnet.syslink`, which it reads on each use. RexNet signs the player in with a new XUID. Without `kernel.single_profile` the saves are in a folder named after the XUID, so turn it on in a game that uses RexNet.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 #include <format>
@@ -260,21 +261,34 @@ class UserProfile {
     title_id_ = std::move(title_id);
   }
 
-  u64 GetXUID() const { return xuid_; }
+  u64 GetXUID() const {
+    std::lock_guard lock(identity_mutex_);
+    return xuid_;
+  }
 
-  std::string GetName() const { return name_; }
+  std::string GetName() const {
+    std::lock_guard lock(identity_mutex_);
+    return name_;
+  }
 
   /** Returns the XUSER_SIGNIN_STATE, 1 for a local profile and 2 for one signed in online. */
-  u32 GetSigninState() const { return online_ ? 2 : 1; }
+  u32 GetSigninState() const {
+    std::lock_guard lock(identity_mutex_);
+    return online_ ? 2 : 1;
+  }
 
   /**
    * Signs the profile in to the online service under an identity that service gave it. Titles read
-   * the profile again after the sign in notification, which the caller sends.
+   * the profile again after the sign in notification, which the caller sends afterwards.
    *
-   * @param xuid The new XUID. The content of the user is kept by XUID.
+   * The content of the user is in a folder named after the XUID, so it is not found under the new
+   * one. A title that signs in sets kernel.single_profile, which has no such folder.
+   *
+   * @param xuid The new XUID.
    * @param name The new gamertag.
    */
   void SetIdentity(u64 xuid, std::string name) {
+    std::lock_guard lock(identity_mutex_);
     xuid_ = xuid;
     name_ = std::move(name);
     online_ = true;
@@ -300,6 +314,7 @@ class UserProfile {
   REX_XAM_API Setting* GetSetting(u32 setting_id);
 
  private:
+  mutable std::mutex identity_mutex_; /**< Guards the next 3. No other lock is taken under it. */
   u64 xuid_;
   std::string name_;
   bool online_ = false;
