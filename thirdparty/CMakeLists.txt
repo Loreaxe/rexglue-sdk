@@ -109,11 +109,12 @@ target_include_directories(
 target_compile_options(mspack PRIVATE -w)
 
 # ExCrypt - XeCrypt compatible primitives (git submodule, built from the sources it ships). The
-# overlay replaces excrypt_bn_mod.cpp, which follows a forum post without a license.
+# overlay replaces excrypt_aes.c, whose AES-NI path follows a gist without a license, and
+# excrypt_bn_mod.cpp, which follows a forum post without one.
 set(EXCRYPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/excrypt/src")
 add_library(
   excrypt STATIC
-  ${EXCRYPT_DIR}/excrypt_aes.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/excrypt-overlay/excrypt_aes.c
   ${EXCRYPT_DIR}/excrypt_bn.c
   ${EXCRYPT_DIR}/excrypt_bn_key.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/excrypt-overlay/excrypt_bn_mod.cpp
@@ -141,9 +142,6 @@ set_source_files_properties(
 set_source_files_properties(
   ${EXCRYPT_DIR}/excrypt_sha2.c PROPERTIES COMPILE_OPTIONS "-Dmin(a,b)=((a)<(b)?(a):(b))"
 )
-if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  set_source_files_properties(${EXCRYPT_DIR}/excrypt_aes.c PROPERTIES COMPILE_OPTIONS "-maes")
-endif ()
 target_compile_options(excrypt PRIVATE -w)
 
 # TLSF - two level segregated fit allocator (used by GuestAllocator)

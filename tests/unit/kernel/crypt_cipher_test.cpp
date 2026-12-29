@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <random>
 #include <span>
 #include <vector>
 
+#include "excrypt.h"
 #include "kernel_fixture.h"
 
 using rex::test::Caller;
@@ -563,4 +565,85 @@ REX_TEST_CASE("The ECC curve getter rejects ids from 15 as measured", "[kernel][
       CHECK(c.Load32(out) == 0);
     }
   });
+}
+
+REX_TEST_CASE("ExCrypt's AES matches the examples of FIPS 197 for one key and for a schedule",
+              "[kernel][crypt][cipher]") {
+  struct Example {
+    const char* name;
+    std::vector<u8> key;
+    std::vector<u8> plain;
+    std::vector<u8> cipher;
+  };
+  const std::vector<u8> plain = rex::test::ParseHex("00112233445566778899aabbccddeeff");
+  const Example examples[] = {
+      {"appendix B", rex::test::ParseHex("2b7e151628aed2a6abf7158809cf4f3c"),
+       rex::test::ParseHex("3243f6a8885a308d313198a2e0370734"),
+       rex::test::ParseHex("3925841d02dc09fbdc118597196a0b32")},
+      {"appendix C.1", Sequence(16), plain,
+       rex::test::ParseHex("69c4e0d86a7b0430d8cdb78070b4c55a")},
+      {"appendix C.2", Sequence(24), plain,
+       rex::test::ParseHex("dda97ca4864cdfe06eaf70a0ec0d7191")},
+      {"appendix C.3", Sequence(32), plain,
+       rex::test::ParseHex("8ea2b7ca516745bfeafc49904b496089")},
+  };
+  for (const Example& example : examples) {
+    INFO(example.name);
+    std::vector<u8> out(16);
+    EXCRYPT_AES_SCHEDULE schedule{};
+    ExCryptAesCreateKeySchedule(example.key.data(), static_cast<u32>(example.key.size()),
+                                &schedule);
+    ExCryptAesEncryptOne(&schedule, example.plain.data(), out.data());
+    CHECK(out == example.cipher);
+    ExCryptAesDecryptOne(&schedule, example.cipher.data(), out.data());
+    CHECK(out == example.plain);
+    if (example.key.size() == 16) {
+      EXCRYPT_AES_STATE state{};
+      ExCryptAesKey(&state, example.key.data());
+      ExCryptAesEcb(&state, example.plain.data(), out.data(), 1);
+      CHECK(out == example.cipher);
+      ExCryptAesEcb(&state, example.cipher.data(), out.data(), 0);
+      CHECK(out == example.plain);
+    }
+  }
+}
+
+REX_TEST_CASE("ExCrypt's AES CBC gives the same through a key and through a schedule",
+              "[kernel][crypt][cipher]") {
+  std::mt19937 random(0xAE5);
+  const auto fill = [&random](std::vector<u8>& bytes) {
+    std::generate(bytes.begin(), bytes.end(), [&random] { return static_cast<u8>(random()); });
+  };
+  for (u32 round = 0; round < 64; ++round) {
+    std::vector<u8> key(16);
+    std::vector<u8> first_feed(16);
+    std::vector<u8> plain(size_t{16} * (1 + round % 9));
+    fill(key);
+    fill(first_feed);
+    fill(plain);
+    const u32 size = static_cast<u32>(plain.size());
+    EXCRYPT_AES_STATE state{};
+    ExCryptAesKey(&state, key.data());
+    EXCRYPT_AES_SCHEDULE schedule{};
+    ExCryptAesCreateKeySchedule(key.data(), 16, &schedule);
+
+    std::vector<u8> by_state(plain.size());
+    std::vector<u8> by_schedule(plain.size());
+    std::vector<u8> state_feed = first_feed;
+    std::vector<u8> schedule_feed = first_feed;
+    ExCryptAesCbc(&state, plain.data(), size, by_state.data(), state_feed.data(), 1);
+    ExCryptAesCbcEncrypt(&schedule, plain.data(), size, by_schedule.data(), schedule_feed.data());
+    CHECK(by_state == by_schedule);
+    CHECK(by_state != plain);
+    CHECK(state_feed == schedule_feed);
+
+    state_feed = first_feed;
+    schedule_feed = first_feed;
+    ExCryptAesCbc(&state, by_state.data(), size, by_state.data(), state_feed.data(), 0);
+    ExCryptAesCbcDecrypt(&schedule, by_schedule.data(), size, by_schedule.data(),
+                         schedule_feed.data());
+    CHECK(by_state == plain);
+    CHECK(by_schedule == plain);
+    CHECK(state_feed == schedule_feed);
+  }
 }

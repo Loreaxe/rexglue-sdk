@@ -29,7 +29,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | nlohmann-json | inside inja | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | MIT | `rexglue` tool | attribution |
 | tracy | submodule | [wolfpld/tracy](https://github.com/wolfpld/tracy) v0.13.1 | BSD-3-Clause | `TracyClient` when `REXGLUE_ENABLE_TRACY` is on | attribution |
 | excrypt | submodule | [emoose/ExCrypt](https://github.com/emoose/ExCrypt) `0880945` | BSD-3-Clause, and the licenses of its parts below | `rexfilesystem`, `rexkernel` | attribution |
-| excrypt-overlay | vendored | our own replacement for `excrypt_bn_mod.cpp` | BSD-3-Clause, `LICENSE` of the SDK | as excrypt | as the SDK |
+| excrypt-overlay | vendored | our own `excrypt_bn_mod.cpp`, and `excrypt_aes.c` of ExCrypt without its AES-NI path | BSD-3-Clause, `LICENSE` of the SDK and of ExCrypt | as excrypt | attribution |
 | spdlog | submodule | [gabime/spdlog](https://github.com/gabime/spdlog) `79524dd` | MIT | `rexbase` | attribution |
 | tlsf | submodule | [mattconte/tlsf](https://github.com/mattconte/tlsf) `deff9ab` | BSD-3-Clause, text in `docs/licenses` | `rexkernel`, installed library | attribution |
 | VulkanMemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) `0f1a757` | MIT | `rexgpu-xenos-vulkan` | attribution |
@@ -82,7 +82,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
 - `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. The Direct3D 12 and the Vulkan driver both include the compiled shaders, and the text is in `docs/licenses/fxaa`.
 - `ucode.h`, `exception_handler.h`, `exception_handler.cpp` and `excrypt_sha2.c` hold the license texts of freedreno, VIXL and Brian Gladman. `docs/licenses` has the same texts for the install.
-- In ExCrypt, the MD5 of Brad Conte and the Rijndael reference code are public domain. The AES-NI rounds in `excrypt_aes.c` follow a [public gist of acapola](https://gist.github.com/acapola/d5b940da024080dfaf5f) that states no license. `fp61.hpp` (BSD-3-Clause, Chris Taylor) is in the submodule but not built, because `excrypt-overlay` replaces the only file that used it.
+- In ExCrypt, the MD5 of Brad Conte and the Rijndael reference code are public domain. `excrypt_aes.c`, `excrypt_bn_mod.cpp` and `fp61.hpp` are in the submodule but not built, `excrypt-overlay` takes their place.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 
 ## The PowerPC Decoder
