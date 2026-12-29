@@ -19,8 +19,13 @@
 #include <bit>
 #include <cstring>
 #include <format>
+#include <span>
 
+#if REX_PLATFORM_ANDROID
+#include <unwind.h>
+#else
 #include <execinfo.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -222,6 +227,43 @@ void ReadModules() {
 #endif
 }
 
+#if REX_PLATFORM_ANDROID
+struct FrameCursor {
+  void** next;
+  void** end;
+};
+
+_Unwind_Reason_Code StoreFrame(_Unwind_Context* context, void* argument) {
+  auto& cursor = *static_cast<FrameCursor*>(argument);
+  const uintptr_t address = _Unwind_GetIP(context);
+  if (address == 0 || cursor.next == cursor.end) {
+    return _URC_END_OF_STACK;
+  }
+  *cursor.next++ = reinterpret_cast<void*>(address);
+  return _URC_NO_REASON;
+}
+#endif
+
+/**
+ * Collects the return addresses of the calling thread, innermost first.
+ *
+ * Bionic has backtrace() only from API level 33, so Android walks the stack with the unwinder of
+ * the C++ runtime. The walk writes only to frames. The unwinder finds the unwind tables through
+ * dl_iterate_phdr, which takes the lock of the dynamic linker, so a fault inside dlopen can block
+ * it. The alarm of ReportFatalSignal ends the process then.
+ *
+ * @return The number of addresses written.
+ */
+int CollectFrames(std::span<void*> frames) {
+#if REX_PLATFORM_ANDROID
+  FrameCursor cursor{frames.data(), frames.data() + frames.size()};
+  _Unwind_Backtrace(StoreFrame, &cursor);
+  return static_cast<int>(cursor.next - frames.data());
+#else
+  return backtrace(frames.data(), static_cast<int>(frames.size()));
+#endif
+}
+
 void ReporterSignalHandler(int signal_number, siginfo_t* info, void* signal_context) {
   ReportFatalSignal(signal_number, info, signal_context);
   DieWithDefaultDisposition(signal_number);
@@ -378,15 +420,16 @@ std::string_view DescribeCode(u64 address, std::span<char> out) {
 
 void LogBacktrace() {
   void* frames[kBacktraceFrames] = {};
-  const int count = backtrace(frames, kBacktraceFrames);
+  const int count = CollectFrames(frames);
   for (int i = 0; i < count; ++i) {
     WriteBacktraceFrame(static_cast<u32>(i), reinterpret_cast<u64>(frames[i]));
   }
 }
 
 [[nodiscard]] Result<void> InstallPlatform() {
-  void* primed = nullptr;
-  backtrace(&primed, 1);
+  // The first walk can load or initialize the unwinder, which a signal handler must not do.
+  void* primed[1] = {};
+  CollectFrames(primed);
   for (size_t i = 0; i < kReporterSignals.size(); ++i) {
     struct sigaction current{};
     if (sigaction(kReporterSignals[i], nullptr, &current) != 0) {
