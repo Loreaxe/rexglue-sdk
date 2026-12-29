@@ -195,15 +195,19 @@ kernel::X_RESULT XAMDispatchHeadless(const std::function<kernel::X_RESULT()>& ru
   }
 }
 
+static bool ShowGuidePage(const GuidePageRequest& request) {
+  return CurrentXAM().GetGuide().ShowPage(request);
+}
+
 u32 XamIsUIActive_entry() {
   return XAMIsUIActive();
 }
 
 namespace {
 
-u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_count,
-                   MappedU32 button_ptrs, u32 active_button, MappedU32 result_ptr,
-                   MappedVoid overlapped) {
+u32 ShowMessageBox(u32 user_index, MappedWString title_ptr, MappedWString text_ptr,
+                   u32 button_count, MappedU32 button_ptrs, u32 active_button, u32 flags,
+                   MappedU32 result_ptr, MappedVoid overlapped) {
   std::string title;
   if (title_ptr) {
     title = rex::string::ToUTF8(rex::memory::load_and_swap<std::u16string>(
@@ -222,8 +226,20 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
     buttons.push_back(rex::string::ToUTF8(button));
   }
 
+  Guide& guide = CurrentXAM().GetGuide();
+  const bool headless = GetXAMSettings().headless->Get();
+  if (!headless && guide.GetHost()) {
+    return guide.ShowMessageBox(GuideMessageBox{.user_index = user_index,
+                                                .flags = flags,
+                                                .focused_button = active_button,
+                                                .title = std::move(title),
+                                                .text = std::move(text_str),
+                                                .buttons = std::move(buttons)},
+                                result_ptr.GetGuestAddress(), overlapped.GetGuestAddress());
+  }
+
   kernel::X_RESULT result;
-  if (GetXAMSettings().headless->Get() || !HasWindow()) {
+  if (headless || !HasWindow()) {
     auto run = [result_ptr, active_button]() -> kernel::X_RESULT {
       *result_ptr = static_cast<u32>(active_button);
       return kernel::X_ERROR_SUCCESS;
@@ -252,8 +268,8 @@ u32 XamShowMessageBoxUI_entry(u32 user_index, MappedWString title_ptr, MappedWSt
       static_cast<u32>(button_count), button_ptrs.GetGuestAddress(),
       static_cast<u32>(active_button), static_cast<u32>(flags), result_ptr.GetGuestAddress(),
       overlapped.GetGuestAddress());
-  return ShowMessageBox(title_ptr, text_ptr, button_count, button_ptrs, active_button, result_ptr,
-                        overlapped);
+  return ShowMessageBox(user_index, title_ptr, text_ptr, button_count, button_ptrs, active_button,
+                        flags, result_ptr, overlapped);
 }
 
 u32 XamShowMessageBoxUIEx_entry(u32 user_index, MappedWString title_ptr, MappedWString text_ptr,
@@ -266,8 +282,8 @@ u32 XamShowMessageBoxUIEx_entry(u32 user_index, MappedWString title_ptr, MappedW
       static_cast<u32>(button_count), button_ptrs.GetGuestAddress(),
       static_cast<u32>(active_button), static_cast<u32>(flags), static_cast<u32>(extra),
       result_ptr.GetGuestAddress(), overlapped.GetGuestAddress());
-  return ShowMessageBox(title_ptr, text_ptr, button_count, button_ptrs, active_button, result_ptr,
-                        overlapped);
+  return ShowMessageBox(user_index, title_ptr, text_ptr, button_count, button_ptrs, active_button,
+                        flags, result_ptr, overlapped);
 }
 
 u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_text,
@@ -385,12 +401,45 @@ void XamShowDirtyDiscErrorUI_entry(u32 user_index) {
   CurrentTitle().exit.ExitTitle(rex::kernel::TitleExitReason::kTitleDataError);
 }
 
-u32 XamShowPartyUI_entry([[maybe_unused]] u32 r3, [[maybe_unused]] u32 r4) {
-  return kernel::X_ERROR_FUNCTION_FAILED;
+u32 XamShowPartyUI_entry(u32 user_index, [[maybe_unused]] u32 r4) {
+  return ShowGuidePage({.page = GuidePage::kParty, .user_index = user_index})
+             ? kernel::X_ERROR_SUCCESS
+             : kernel::X_ERROR_FUNCTION_FAILED;
 }
 
-u32 XamShowCommunitySessionsUI_entry([[maybe_unused]] u32 r3, [[maybe_unused]] u32 r4) {
-  return kernel::X_ERROR_FUNCTION_FAILED;
+u32 XamShowCommunitySessionsUI_entry(u32 user_index, [[maybe_unused]] u32 flags) {
+  return ShowGuidePage({.page = GuidePage::kCommunitySessions, .user_index = user_index})
+             ? kernel::X_ERROR_SUCCESS
+             : kernel::X_ERROR_FUNCTION_FAILED;
+}
+
+u32 XamShowAchievementsUI_entry(u32 user_index) {
+  if (!ShowGuidePage({.page = GuidePage::kAchievements, .user_index = user_index})) {
+    REX_XAM_STUB("XamShowAchievementsUI({})", user_index);
+  }
+  return kernel::X_ERROR_SUCCESS;
+}
+
+u32 XamShowAchievementsUIEx_entry(u32 user_index, [[maybe_unused]] u32 r4) {
+  if (!ShowGuidePage({.page = GuidePage::kAchievements, .user_index = user_index})) {
+    REX_XAM_STUB("XamShowAchievementsUIEx({})", user_index);
+  }
+  return kernel::X_ERROR_SUCCESS;
+}
+
+u32 XamShowGamerCardUIForXUID_entry(u32 user_index, u64 xuid) {
+  if (!ShowGuidePage({.page = GuidePage::kGamerCard, .user_index = user_index, .xuid = xuid})) {
+    REX_XAM_STUB("XamShowGamerCardUIForXUID({}, {:016X})", user_index, xuid);
+  }
+  return kernel::X_ERROR_SUCCESS;
+}
+
+u32 XamShowGameInviteUI_entry(u32 user_index, [[maybe_unused]] u32 recipients,
+                              [[maybe_unused]] u32 recipient_count, [[maybe_unused]] u32 text) {
+  if (!ShowGuidePage({.page = GuidePage::kGameInvite, .user_index = user_index})) {
+    REX_XAM_STUB("XamShowGameInviteUI({})", user_index);
+  }
+  return kernel::X_ERROR_SUCCESS;
 }
 
 }  // namespace xam
@@ -404,3 +453,7 @@ REX_XAM_BODY(__imp__XamShowDirtyDiscErrorUI, rex::xam::XamShowDirtyDiscErrorUI_e
 REX_XAM_BODY(__imp__XamShowPartyUI, rex::xam::XamShowPartyUI_entry)
 REX_XAM_BODY(__imp__XamShowCommunitySessionsUI, rex::xam::XamShowCommunitySessionsUI_entry)
 REX_XAM_BODY(__imp__XamShowMessageBoxUIEx, rex::xam::XamShowMessageBoxUIEx_entry)
+REX_XAM_BODY(__imp__XamShowAchievementsUI, rex::xam::XamShowAchievementsUI_entry)
+REX_XAM_BODY(__imp__XamShowAchievementsUIEx, rex::xam::XamShowAchievementsUIEx_entry)
+REX_XAM_BODY(__imp__XamShowGamerCardUIForXUID, rex::xam::XamShowGamerCardUIForXUID_entry)
+REX_XAM_BODY(__imp__XamShowGameInviteUI, rex::xam::XamShowGameInviteUI_entry)

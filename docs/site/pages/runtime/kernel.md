@@ -177,6 +177,22 @@ Host code, such as a menu in your program, installs and manages downloadable con
 - The flags are saved in `content_state.toml` under `app.user_root`.
 - An SVOD package cannot be installed with `extract` false. The call fails with `kUnsupported`.
 
+## Guide and Users
+
+The game opens the guide of the console for message boxes, sign-ins and pages such as a gamer card. A program that draws its own user interface takes these over with an `IGuideHost` from `rex/xam/guide.h`. Pass it to `IGuide::SetHost` in `OnTitleLaunch`. `TitleRuntime::GetGuide` returns the guide.
+
+| Call of the host | What the host does |
+|---|---|
+| `OnMessageBox(box)` | Shows the box and calls `IGuide::AnswerMessageBox` with the button, or with nothing when the player cancels. The game waits until then. |
+| `OnPage(request)` | Shows a page and returns true, or returns false to answer as without a host. |
+| `OnSignin(request)` | Returns the user to sign in, or nothing. `free_user` is the first user with a pad who is not signed in. |
+
+- The calls come on the guest thread that asked. None of them may wait for the player.
+- Without a host the prompts of the UI system answer message boxes, and nobody signs in.
+- With `kernel.headless` on, the host gets no message box.
+
+`TitleRuntime::GetLocalUsers` returns the users at this console. They share the one profile, its settings and its saves, and each has an XUID of its own. User 0 is always signed in. `SignIn` and `SignOut` change users 1 to 3, and `SetOnlineUser` moves the online sign-in of the profile to another user.
+
 ## Title Workspace
 
 The title workspace is a range of title memory that XAM uses on behalf of the game, for example for enumerator buffers. `XamAlloc` allocates from it when the game requests workspace memory, and `XamFree` returns memory to it. Host code allocates from it through `ITitleWorkspace`, which `TitleRuntime::GetGuestWorkspace` returns.

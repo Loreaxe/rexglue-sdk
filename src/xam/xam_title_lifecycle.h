@@ -34,6 +34,8 @@ class XAMTitleLifecycle final : public IXAMTitleLifecycle, public IXAMTitleServi
   void DetachTitle() override;
   [[nodiscard]] IContentManager& GetContentManager() override;
   [[nodiscard]] IAchievementManager& GetAchievementManager() override;
+  [[nodiscard]] IGuide& GetGuide() override;
+  [[nodiscard]] ILocalUsers& GetLocalUsers() override;
   [[nodiscard]] u32 GetTitleID() const override;
   [[nodiscard]] std::unique_ptr<filesystem::IXDBFTitleData> GetTitleXDBF() const override;
 

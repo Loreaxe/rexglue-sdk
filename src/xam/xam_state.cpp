@@ -56,6 +56,8 @@ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
   user_profile_->SetContentManager(*content_manager_,
                                    [this] { return content_manager_->GetTitleID(); });
   achievement_manager_ = std::make_unique<AchievementManager>();
+  local_users_ = std::make_unique<LocalUsers>(*user_profile_, title_.notifier);
+  guide_ = std::make_unique<Guide>(title_, shown_prompts_);
   app_manager_->RegisterApp(std::make_unique<apps::XMPApp>(title_));
   app_manager_->RegisterApp(std::make_unique<apps::XGIApp>(title_, *achievement_manager_));
   app_manager_->RegisterApp(std::make_unique<apps::XLiveBaseApp>(title_));

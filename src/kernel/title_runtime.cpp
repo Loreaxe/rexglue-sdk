@@ -136,6 +136,14 @@ rex::xam::IAchievementManager& TitleRuntime::GetAchievementManager() {
   return state_->GetAchievementManager();
 }
 
+rex::xam::IGuide& TitleRuntime::GetGuide() {
+  return state_->GetGuide();
+}
+
+rex::xam::ILocalUsers& TitleRuntime::GetLocalUsers() {
+  return state_->GetLocalUsers();
+}
+
 kernel::IObjectTable& TitleRuntime::GetObjectTable() {
   return state_->GetObjectTable();
 }

@@ -658,6 +658,14 @@ rex::xam::IAchievementManager& TitleState::GetAchievementManager() {
   return xam_managers_->GetAchievementManager();
 }
 
+rex::xam::IGuide& TitleState::GetGuide() {
+  return xam_managers_->GetGuide();
+}
+
+rex::xam::ILocalUsers& TitleState::GetLocalUsers() {
+  return xam_managers_->GetLocalUsers();
+}
+
 IOverlappedDispatcher& TitleState::GetOverlappedDispatcher() {
   return *dispatcher_;
 }

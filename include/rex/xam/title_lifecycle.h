@@ -45,6 +45,8 @@ namespace rex::xam {
 
 class IAchievementManager;
 class IContentManager;
+class IGuide;
+class ILocalUsers;
 
 /** Kernel interfaces and values XAM reads for a title. Each outlives the title. */
 struct XAMKernelInterfaces {
@@ -94,7 +96,7 @@ REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 3)
   virtual void DetachTitle() = 0;
 };
 
-REX_DECLARE_INTERFACE(IXAMTitleServices, 2)
+REX_DECLARE_INTERFACE(IXAMTitleServices, 3)
   virtual ~IXAMTitleServices() = default;
 
   /**
@@ -106,6 +108,16 @@ REX_DECLARE_INTERFACE(IXAMTitleServices, 2)
    * @return The manager, valid between AttachTitle and DetachTitle.
    */
   [[nodiscard]] virtual IAchievementManager& GetAchievementManager() = 0;
+
+  /**
+   * @return The guide, valid between AttachTitle and DetachTitle.
+   */
+  [[nodiscard]] virtual IGuide& GetGuide() = 0;
+
+  /**
+   * @return The users, valid between AttachTitle and DetachTitle.
+   */
+  [[nodiscard]] virtual ILocalUsers& GetLocalUsers() = 0;
 
   /** Returns the title ID of the executable, 0 when the executable has no execution info. */
   [[nodiscard]] virtual u32 GetTitleID() const = 0;

@@ -10,7 +10,9 @@
  */
 
 #include "xam/xam_state.h"
+#include <chrono>
 #include <cstring>
+#include <optional>
 
 #include "xam/xam_ui.h"
 #include <rex/logging/log_category.h>
@@ -20,6 +22,8 @@
 #include <rex/memory/mapped_ptr.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/content_manager.h>
+#include <rex/platform/thread.h>
+#include <rex/xam/guide.h>
 #include <rex/xam/user_profile.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/types.h>
@@ -42,6 +46,14 @@ namespace xam {
 
 using namespace rex::kernel;
 
+namespace {
+
+bool IsSignedIn(u32 user_index) {
+  return CurrentXAM().GetLocalUsers().IsSignedIn(user_index);
+}
+
+}  // namespace
+
 i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
   REX_ASSERT(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
              type_mask == 7);
@@ -51,11 +63,12 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
   u32 result = kernel::X_E_NO_SUCH_USER;
   u64 xuid = 0;
   if (user_index < 4) {
-    if (user_index == 0) {
+    const LocalUsers& users = CurrentXAM().GetLocalUsers();
+    if (users.IsSignedIn(user_index)) {
       auto& user_profile = CurrentXAM().GetUserProfile();
       auto type = user_profile.GetType() & type_mask;
       if (type & (1 | 2 | 4)) {
-        xuid = user_profile.GetXUID();
+        xuid = users.GetXUID(user_index);
         result = kernel::X_E_SUCCESS;
       }
     }
@@ -67,14 +80,7 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
 }
 
 u32 XamUserGetSigninState_entry(u32 user_index) {
-  u32 signin_state = 0;
-  if (user_index < 4) {
-    if (user_index == 0) {
-      auto& user_profile = CurrentXAM().GetUserProfile();
-      signin_state = user_profile.GetSigninState();
-    }
-  }
-  return signin_state;
+  return CurrentXAM().GetLocalUsers().GetSigninState(user_index);
 }
 
 struct X_USER_SIGNIN_INFO {
@@ -94,13 +100,14 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
   }
 
   std::memset(info, 0, sizeof(X_USER_SIGNIN_INFO));
-  if (user_index) {
+  const LocalUsers& users = CurrentXAM().GetLocalUsers();
+  if (!users.IsSignedIn(user_index)) {
     return static_cast<i32>(kernel::X_E_NO_SUCH_USER);
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
-  info->xuid = user_profile.GetXUID();
-  info->signin_state = user_profile.GetSigninState();
+  info->xuid = users.GetXUID(user_index);
+  info->signin_state = users.GetSigninState(user_index);
   rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
   return kernel::X_E_SUCCESS;
 }
@@ -110,7 +117,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
     return kernel::X_E_INVALIDARG;
   }
 
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     return kernel::X_E_NO_SUCH_USER;
   }
 
@@ -125,7 +132,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
     return kernel::X_E_INVALIDARG;
   }
 
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     return kernel::X_E_NO_SUCH_USER;
   }
 
@@ -192,7 +199,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     return kernel::X_ERROR_INSUFFICIENT_BUFFER;
   }
 
-  if (!by_xuid && user_index) {
+  if (!by_xuid && !IsSignedIn(user_index)) {
     if (overlapped) {
       CurrentTitle().overlapped_dispatcher.Complete(
           CurrentTitle().membase.HostToGuestVirtual(overlapped),
@@ -203,6 +210,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
+  const LocalUsers& users = CurrentXAM().GetLocalUsers();
 
   auto out_header = reinterpret_cast<X_USER_READ_PROFILE_SETTINGS*>(buffer);
   auto out_setting = reinterpret_cast<rex::xam::X_USER_PROFILE_SETTING*>(&out_header[1]);
@@ -213,7 +221,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
       CurrentTitle().membase.HostToGuestVirtual(buffer), buffer, buffer_size, needed_header_size);
   for (u32 x = 0; x < xuid_entries; ++x) {
     const u64 xuid = by_xuid ? static_cast<u64>(xuids[x]) : 0;
-    const bool own_profile = !by_xuid || xuid == user_profile.GetXUID();
+    const bool own_profile = !by_xuid || users.FindUser(xuid).has_value();
     for (u32 n = 0; n < setting_count; ++n) {
       u32 setting_id = setting_ids[n];
       rex::xam::UserProfile::Setting* setting =
@@ -270,7 +278,7 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     if (overlapped) {
       CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(),
                                                     {.result = kernel::X_ERROR_NO_SUCH_USER});
@@ -333,17 +341,21 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
       return kernel::X_ERROR_INVALID_PARAMETER;
     }
 
-    if (user_index) {
+    if (!IsSignedIn(user_index)) {
       return kernel::X_ERROR_NO_SUCH_USER;
     }
   }
 
-  *out_value = 0;
+  // Privileges belong to an online sign-in, which one user has.
+  constexpr u32 kSignedInOnline = 2;
+  const LocalUsers& users = CurrentXAM().GetLocalUsers();
+  const u32 asked = user_index == 0xFF ? users.GetOnlineUser() : user_index;
+  *out_value = users.GetSigninState(asked) == kSignedInOnline ? 1 : 0;
   return kernel::X_ERROR_SUCCESS;
 }
 
 u32 XamUserContentRestrictionGetFlags_entry(u32 user_index, MappedU32 out_flags) {
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     return kernel::X_ERROR_NO_SUCH_USER;
   }
 
@@ -353,7 +365,7 @@ u32 XamUserContentRestrictionGetFlags_entry(u32 user_index, MappedU32 out_flags)
 
 u32 XamUserContentRestrictionGetRating_entry(u32 user_index, [[maybe_unused]] u32 unk1,
                                              MappedU32 out_unk2, MappedU32 out_unk3) {
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     return kernel::X_ERROR_NO_SUCH_USER;
   }
 
@@ -384,7 +396,7 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   if (user_index >= 4) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
-  if (user_index) {
+  if (!IsSignedIn(user_index)) {
     return kernel::X_ERROR_NO_SUCH_USER;
   }
   return 6;
@@ -399,17 +411,7 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
   if (user_index >= 4) {
     result = kernel::X_ERROR_INVALID_PARAMETER;
   } else {
-    if (user_index == 0) {
-      auto& user_profile = CurrentXAM().GetUserProfile();
-      if (user_profile.GetSigninState() == 0) {
-        result = kernel::X_ERROR_NOT_LOGGED_ON;
-      } else {
-        are_friends = 0;
-        result = kernel::X_ERROR_SUCCESS;
-      }
-    } else {
-      result = kernel::X_ERROR_NO_SUCH_USER;
-    }
+    result = IsSignedIn(user_index) ? kernel::X_ERROR_SUCCESS : kernel::X_ERROR_NO_SUCH_USER;
   }
 
   if (out_value) {
@@ -431,11 +433,38 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
   }
 }
 
-u32 XamShowSigninUI_entry([[maybe_unused]] u32 unk, [[maybe_unused]] u32 unk_mask) {
+u32 XamShowSigninUI_entry(u32 pane_count, u32 flags) {
+  // XN_SYS_UI
+  constexpr u32 kSystemUI = 0x00000009;
   // XN_SYS_SIGNINCHANGED
-  CurrentTitle().notifier.BroadcastNotification(0x0000000A, 1);
-  // XN_SYS_UI with the UI off.
-  CurrentTitle().notifier.BroadcastNotification(0x00000009, 0);
+  constexpr u32 kSigninChanged = 0x0000000A;
+
+  if (IGuideHost* host = CurrentXAM().GetGuide().GetHost()) {
+    LocalUsers& users = CurrentXAM().GetLocalUsers();
+    rex::hid::IInputSystem* input = CurrentXAM().GetInput();
+    SigninRequest request{.pane_count = pane_count, .flags = flags};
+    for (u32 user = 0; user < LocalUsers::kMaxUsers; ++user) {
+      if (!input || !input->GetCapabilities(user)) {
+        continue;
+      }
+      request.connected_users |= 1u << user;
+      if (user != 0 && !request.free_user && !users.IsSignedIn(user)) {
+        request.free_user = user;
+      }
+    }
+    if (const std::optional<u32> user = host->OnSignin(request)) {
+      users.SignInQuietly(*user);
+    }
+  }
+
+  // The guide opens now and closes later. A title may wait for both notifications, and one that
+  // reads every notification at once would miss a guide that closed before it looked.
+  CurrentTitle().notifier.BroadcastNotification(kSystemUI, 1);
+  CurrentTitle().overlapped_dispatcher.Post([] {
+    rex::platform::SleepFor(std::chrono::milliseconds(100));
+    CurrentTitle().notifier.BroadcastNotification(kSigninChanged, 1);
+    CurrentTitle().notifier.BroadcastNotification(kSystemUI, 0);
+  });
   return kernel::X_ERROR_SUCCESS;
 }
 

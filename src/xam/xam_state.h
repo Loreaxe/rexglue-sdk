@@ -35,6 +35,8 @@
 
 #include "xam/achievement_manager.h"
 #include "xam/content_manager.h"
+#include "xam/guide.h"
+#include "xam/local_users.h"
 
 namespace rex::ui {
 class IUISystem;
@@ -82,6 +84,10 @@ class XAMState : public rex::NonCopyable {
   AchievementManager& GetAchievementManager() { return *achievement_manager_; }
 
   rex::xam::UserProfile& GetUserProfile() { return *user_profile_; }
+
+  LocalUsers& GetLocalUsers() { return *local_users_; }
+
+  Guide& GetGuide() { return *guide_; }
 
   rex::xam::AppManager& GetAppManager() { return *app_manager_; }
 
@@ -201,6 +207,8 @@ class XAMState : public rex::NonCopyable {
   std::unique_ptr<rex::xam::UserProfile> user_profile_;
   std::unique_ptr<ContentManager> content_manager_;
   std::unique_ptr<AchievementManager> achievement_manager_;
+  std::unique_ptr<LocalUsers> local_users_;
+  std::unique_ptr<Guide> guide_;
   std::mutex heap_mutex_;
   std::unordered_map<u32, u32> heap_blocks_;
   rex::hid::IInputSystem* input_ = nullptr;

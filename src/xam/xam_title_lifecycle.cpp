@@ -60,6 +60,14 @@ IAchievementManager& XAMTitleLifecycle::GetAchievementManager() {
   return state_->GetAchievementManager();
 }
 
+IGuide& XAMTitleLifecycle::GetGuide() {
+  return state_->GetGuide();
+}
+
+ILocalUsers& XAMTitleLifecycle::GetLocalUsers() {
+  return state_->GetLocalUsers();
+}
+
 u32 XAMTitleLifecycle::GetTitleID() const {
   return state_->GetTitleID();
 }

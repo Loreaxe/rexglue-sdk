@@ -75,6 +75,8 @@ class AppManager;
 class UserProfile;
 class IContentManager;
 class IAchievementManager;
+class IGuide;
+class ILocalUsers;
 }  // namespace rex::xam
 
 namespace rex::kernel {
@@ -222,6 +224,12 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   rex::xam::IContentManager& GetContentManager();
 
   rex::xam::IAchievementManager& GetAchievementManager();
+
+  /** Returns the guide, which hands message boxes, pages and sign-ins to a host. */
+  rex::xam::IGuide& GetGuide();
+
+  /** Returns the users signed in at this console. */
+  rex::xam::ILocalUsers& GetLocalUsers();
 
   kernel::IObjectTable& GetObjectTable();
 

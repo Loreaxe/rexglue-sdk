@@ -10,6 +10,8 @@ set(REXXAM_SOURCES
     content_manager.cpp
     content_package.cpp
     package_journal.cpp
+    guide.cpp
+    local_users.cpp
     user_profile.cpp
     xam_module.cpp
     xam_avatar.cpp

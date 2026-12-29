@@ -347,6 +347,10 @@ class TitleState : public ITitleExit,
 
   rex::xam::IAchievementManager& GetAchievementManager();
 
+  rex::xam::IGuide& GetGuide();
+
+  rex::xam::ILocalUsers& GetLocalUsers();
+
   kernel::IOverlappedDispatcher& GetOverlappedDispatcher();
   kernel::IDPCQueue& GetDPCQueue();
 
