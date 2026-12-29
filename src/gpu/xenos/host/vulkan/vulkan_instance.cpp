@@ -9,8 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <cstddef>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -336,6 +339,40 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
     instance_create_info.enabledLayerCount = 0;
     instance_create_info.enabledExtensionCount =
         static_cast<u32>(enabled_implementation_extension_count);
+    instance_create_result =
+        ifn.vkCreateInstance(&instance_create_info, nullptr, &vulkan_instance->instance_);
+  }
+
+  // A layer that the loader adds by itself, such as an older RenderDoc, may refuse an extension
+  // that the loader listed. Try again without each one that the instance can do without.
+  const std::pair<std::string_view, bool*> optional_extensions[] = {
+      {"VK_KHR_portability_enumeration",
+       &vulkan_instance->extensions_.ext_KHR_portability_enumeration},
+      {"VK_EXT_debug_utils", &vulkan_instance->extensions_.ext_EXT_debug_utils},
+#ifdef VK_USE_PLATFORM_WAYLAND_KHR
+      // A Wayland session usually has an X server too.
+      {"VK_KHR_wayland_surface", &vulkan_instance->extensions_.ext_KHR_wayland_surface},
+#endif
+  };
+  for (const auto& [name, enabled] : optional_extensions) {
+    if (instance_create_result != VK_ERROR_EXTENSION_NOT_PRESENT) {
+      break;
+    }
+    const auto end = enabled_extensions.begin() +
+                     static_cast<std::ptrdiff_t>(instance_create_info.enabledExtensionCount);
+    const auto extension = std::find(enabled_extensions.begin(), end, name);
+    if (extension == end) {
+      continue;
+    }
+    enabled_extensions.erase(extension);
+    *enabled = false;
+    if (!vulkan_instance->extensions_.ext_KHR_portability_enumeration) {
+      instance_create_info.flags &=
+          ~static_cast<VkInstanceCreateFlags>(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR);
+    }
+    REXUI_WARN("Vulkan refused an extension it listed, trying again without {}", name);
+    --instance_create_info.enabledExtensionCount;
+    instance_create_info.ppEnabledExtensionNames = enabled_extensions.data();
     instance_create_result =
         ifn.vkCreateInstance(&instance_create_info, nullptr, &vulkan_instance->instance_);
   }
