@@ -61,6 +61,21 @@ enum class AchievementUnlockResult : u8 {
 
 using AchievementCallback = std::function<void(const AchievementEvent&)>;
 
+/**
+ * Keeps the unlocks of each user in place of the unlock file. For a host with its own achievements,
+ * where the unlocks belong to a save and not to the machine. The calls come on guest threads.
+ */
+class IAchievementStore {
+ public:
+  virtual ~IAchievementStore() = default;
+
+  /** The title unlocked an achievement for a user. It does so again for one it unlocked before. */
+  virtual void RecordUnlock(u32 user_index, u32 id) = 0;
+
+  /** Returns the file time a user unlocked an achievement at, empty while it is locked. */
+  [[nodiscard]] virtual std::optional<u64> GetUnlockTime(u32 user_index, u32 id) const = 0;
+};
+
 class IAchievementManager : public NonCopyable {
  public:
   virtual ~IAchievementManager() = default;
@@ -115,6 +130,20 @@ class IAchievementManager : public NonCopyable {
 
   /** Returns when an achievement was unlocked, empty when it is locked. */
   [[nodiscard]] virtual std::optional<u64> GetUnlockTime(u32 id) const = 0;
+
+  /**
+   * Hands what the title unlocks and reads back to a store of the host. The unlock file is not
+   * written for the title then, and no notification is raised.
+   *
+   * @param store The store, which must outlive the title, or null for the unlock file.
+   */
+  virtual void SetStore(IAchievementStore* store) = 0;
+
+  /** Unlocks an achievement for a user of the title, in the store when there is one. */
+  virtual void UnlockForUser(u32 user_index, u32 id) = 0;
+
+  /** Returns when a user of the title unlocked an achievement, empty when it is locked. */
+  [[nodiscard]] virtual std::optional<u64> GetUnlockTimeForUser(u32 user_index, u32 id) const = 0;
 
   /**
    * Registers a callback for every notification.

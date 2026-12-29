@@ -103,7 +103,7 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
         for (u32 i = 0; i < achievement_count; ++i) {
           u32 id = entries[i].id;
           REXXAM_DEBUG("XGIUserWriteAchievements: id={} ({})", id, i);
-          (void)achievements_.UnlockAchievement(id, rex::xam::AchievementNotification::kShow);
+          achievements_.UnlockForUser(entries[i].user_index, id);
         }
       } else {
         REXXAM_DEBUG("XGIUserWriteAchievements: skipped (count={} ptr={:08X})", achievement_count,

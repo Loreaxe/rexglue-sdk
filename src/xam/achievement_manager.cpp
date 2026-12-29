@@ -165,6 +165,21 @@ std::optional<u64> AchievementManager::GetUnlockTime(u32 id) const {
   return it->second;
 }
 
+void AchievementManager::UnlockForUser(u32 user_index, u32 id) {
+  if (rex::xam::IAchievementStore* const store = store_) {
+    store->RecordUnlock(user_index, id);
+    return;
+  }
+  (void)UnlockAchievement(id, rex::xam::AchievementNotification::kShow);
+}
+
+std::optional<u64> AchievementManager::GetUnlockTimeForUser(u32 user_index, u32 id) const {
+  if (const rex::xam::IAchievementStore* const store = store_) {
+    return store->GetUnlockTime(user_index, id);
+  }
+  return GetUnlockTime(id);
+}
+
 ScopeGuard AchievementManager::RegisterNotificationCallback(
     rex::xam::AchievementCallback callback) {
   if (!callback) {

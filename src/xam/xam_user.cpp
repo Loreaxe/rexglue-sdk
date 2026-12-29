@@ -565,8 +565,8 @@ u32 XamUserCreateAchievementEnumerator_entry([[maybe_unused]] u32 title_id, u32 
   // ACHIEVED and ACHIEVED_ONLINE, the flags a title tests for an earned achievement.
   constexpr u32 kAchievedFlags = 0x00030000;
 
-  auto fill_unlock = [](AchievementItemList::AchievementDetails& item, u32 id) {
-    u64 ft = CurrentXAM().GetAchievementManager().GetUnlockTime(id).value_or(0);
+  auto fill_unlock = [user_index](AchievementItemList::AchievementDetails& item, u32 id) {
+    u64 ft = CurrentXAM().GetAchievementManager().GetUnlockTimeForUser(user_index, id).value_or(0);
     if (ft) {
       item.flags |= kAchievedFlags;
       item.unlock_time.unk_0 = static_cast<u32>(ft & 0xFFFF'FFFF);

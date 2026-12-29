@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -44,6 +45,9 @@ class AchievementManager final : public rex::xam::IAchievementManager {
                   rex::xam::AchievementNotification::kSuppress) override;
   bool IsUnlocked(u32 id) const override;
   std::optional<u64> GetUnlockTime(u32 id) const override;
+  void SetStore(rex::xam::IAchievementStore* store) override { store_ = store; }
+  void UnlockForUser(u32 user_index, u32 id) override;
+  std::optional<u64> GetUnlockTimeForUser(u32 user_index, u32 id) const override;
   [[nodiscard]] ScopeGuard RegisterNotificationCallback(
       rex::xam::AchievementCallback callback) override;
   void SetUnlockSavePath(std::filesystem::path path) override;
@@ -57,6 +61,7 @@ class AchievementManager final : public rex::xam::IAchievementManager {
   void DispatchCallbacks(const std::unordered_map<u64, rex::xam::AchievementCallback>& callbacks,
                          const rex::xam::AchievementEvent& event) const;
 
+  std::atomic<rex::xam::IAchievementStore*> store_{nullptr};
   mutable std::mutex mutex_;
   mutable std::mutex save_mutex_;
   std::vector<Achievement> achievements_;

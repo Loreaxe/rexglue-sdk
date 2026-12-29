@@ -14,8 +14,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "rex_test.h"
@@ -272,4 +274,34 @@ REX_TEST_CASE("dropping the guard unsubscribes the notification callback", "[xam
   CHECK(manager.UnlockAchievement(1, rex::xam::AchievementNotification::kShow) ==
         rex::xam::AchievementUnlockResult::kUnlocked);
   CHECK(notification_count == 0);
+}
+
+REX_TEST_CASE("a store of the host takes the unlocks of each user", "[xam][achievements]") {
+  class Store final : public rex::xam::IAchievementStore {
+   public:
+    void RecordUnlock(u32 user_index, u32 id) override { unlocked.emplace_back(user_index, id); }
+    std::optional<u64> GetUnlockTime(u32 user_index, u32 id) const override {
+      return std::ranges::find(unlocked, std::pair(user_index, id)) != unlocked.end()
+                 ? std::optional<u64>(7)
+                 : std::nullopt;
+    }
+    std::vector<std::pair<u32, u32>> unlocked;
+  };
+  rex::test::TempFolder temp("rex_achievement_store_");
+  const auto save_path = temp.path / "unlocks.toml";
+  Store store;
+  rex::xam::AchievementManager manager;
+  manager.SetUnlockSavePath(save_path);
+  REQUIRE(manager.RegisterAchievement(BuildAchievement(1, "One")));
+  manager.SetStore(&store);
+  manager.UnlockForUser(1, 1);
+  CHECK(manager.GetUnlockTimeForUser(1, 1) == 7);
+  CHECK_FALSE(manager.GetUnlockTimeForUser(0, 1));
+  CHECK_FALSE(std::filesystem::exists(save_path));
+
+  manager.SetStore(nullptr);
+  CHECK_FALSE(manager.GetUnlockTimeForUser(1, 1));
+  manager.UnlockForUser(1, 1);
+  CHECK(manager.IsUnlocked(1));
+  CHECK(std::filesystem::exists(save_path));
 }
