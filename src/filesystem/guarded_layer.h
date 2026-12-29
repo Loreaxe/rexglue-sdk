@@ -17,7 +17,8 @@
 
 namespace rex::filesystem {
 
-/** Asks an IWriteGuard before each change of a writable layer and tells it what the host refused. */
+/** Asks an IWriteGuard before each change of a writable layer and tells it what the host refused.
+ */
 class GuardedLayer final : public Layer {
  public:
   /**

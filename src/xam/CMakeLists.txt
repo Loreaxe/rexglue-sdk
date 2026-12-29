@@ -9,6 +9,7 @@ set(REXXAM_SOURCES
     socket_object.cpp
     content_manager.cpp
     content_package.cpp
+    package_journal.cpp
     user_profile.cpp
     xam_module.cpp
     xam_avatar.cpp

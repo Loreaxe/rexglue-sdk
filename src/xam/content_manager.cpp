@@ -46,11 +46,47 @@
 
 namespace rex::xam {
 
+PackageWriteGuard::PackageWriteGuard(PackageJournal& journal, std::filesystem::path package_path,
+                                     bool is_new)
+    : journal_(&journal), package_path_(std::move(package_path)), prepared_(is_new) {}
+
+bool PackageWriteGuard::BeforeChange() {
+  std::lock_guard lock(mutex_);
+  if (!journal_) {
+    return false;
+  }
+  if (!prepared_) {
+    prepared_ = journal_->StartChange(package_path_);
+  }
+  return prepared_;
+}
+
+void PackageWriteGuard::OnWriteFailed(std::string_view path) {
+  std::lock_guard lock(mutex_);
+  failed_.insert(rex::string::utf8_lower_ascii(path));
+}
+
+void PackageWriteGuard::OnRemade(std::string_view path) {
+  std::lock_guard lock(mutex_);
+  failed_.erase(rex::string::utf8_lower_ascii(path));
+}
+
+bool PackageWriteGuard::Close() {
+  std::lock_guard lock(mutex_);
+  journal_ = nullptr;
+  return !failed_.empty();
+}
+
 ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_index,
                                const std::string_view root_name,
                                const kernel::XCONTENT_AGGREGATE_DATA& data,
-                               const std::filesystem::path& package_path)
-    : file_system_(file_system), root_name_(root_name), package_path_(package_path), license_(0) {
+                               const std::filesystem::path& package_path, bool read_only,
+                               std::shared_ptr<PackageWriteGuard> guard)
+    : file_system_(file_system),
+      root_name_(root_name),
+      package_path_(package_path),
+      license_(0),
+      guard_(std::move(guard)) {
   device_path_ = std::format("\\Device\\Content\\{0}\\", device_index);
   content_data_ = data;
 
@@ -61,8 +97,10 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
   entry.path = device_path_;
   entry.type = folder ? filesystem::ProviderType::kHostDirectory : filesystem::ProviderType::kSTFS;
   entry.source = package_path;
-  entry.flags = filesystem::MountFlags::kSTFS |
-                (folder ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone);
+  entry.flags =
+      filesystem::MountFlags::kSTFS |
+      (folder && !read_only ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone);
+  entry.write_guard = guard_;
   if (auto mounted = fs->Mount(entry); !mounted) {
     REXSYS_WARN("content package '{}' is not mounted, {}", rex::string::PathToUTF8(package_path),
                 mounted.error().message);
@@ -118,7 +156,15 @@ constexpr std::string_view kGameUserContentDirName = "profile";
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
     : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {}
 
-ContentManager::~ContentManager() = default;
+ContentManager::~ContentManager() {
+  // A file the title never closed may outlive this and its journal. The copy of a package that was
+  // never closed stays, and the next open puts it back.
+  for (const auto& [root_name, package] : open_packages_) {
+    if (package->GetGuard()) {
+      package->GetGuard()->Close();
+    }
+  }
+}
 
 std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
                                                          rex::kernel::XContentType content_type,
@@ -185,6 +231,9 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
 
   WaitForInstalls();
   auto package_root = ResolvePackageRoot(xuid, content_type, title_id);
+  if (content_type != rex::kernel::XContentType::kMarketplaceContent && !IsOtherTitle(title_id)) {
+    journal_.RecoverFolder(package_root);
+  }
   std::error_code ec;
   std::error_code list_ec;
   const std::filesystem::directory_iterator end;
@@ -195,7 +244,8 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       continue;
     }
     const std::filesystem::path name = child.path().filename();
-    if (!IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
+    if (PackageJournal::IsOwnName(rex::string::PathToUTF8(name)) ||
+        !IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
       continue;
     }
 
@@ -223,7 +273,8 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
 }
 
 std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
-    const std::string_view root_name, u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+    const std::string_view root_name, u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data,
+    bool is_new) {
   auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   if (!std::filesystem::exists(package_path, ec)) {
@@ -243,9 +294,15 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     }
     package_path = *source;
   }
-  auto package = std::make_unique<ContentPackage>(title_.file_system, ++device_count_, root_name,
-                                                  data, package_path);
-  return package;
+  // Another title's content is only ever opened to read it. Downloaded content is large and no
+  // title changes it, so it is not copied aside.
+  const bool read_only = IsOtherTitle(data.title_id);
+  std::shared_ptr<PackageWriteGuard> guard;
+  if (!read_only && data.content_type != rex::kernel::XContentType::kMarketplaceContent) {
+    guard = std::make_shared<PackageWriteGuard>(journal_, package_path, is_new);
+  }
+  return std::make_unique<ContentPackage>(title_.file_system, ++device_count_, root_name, data,
+                                          package_path, read_only, std::move(guard));
 }
 
 bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
@@ -347,10 +404,22 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
   if (exists) {
     return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
   }
-  if (!std::filesystem::create_directories(package_path, ec) || ec) {
-    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  if (data.content_type == rex::kernel::XContentType::kMarketplaceContent ||
+      IsOtherTitle(data.title_id)) {
+    if (!std::filesystem::create_directories(package_path, ec) || ec) {
+      return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+    }
+  } else {
+    switch (journal_.StartNew(package_path)) {
+      case PackageJournal::NewPackage::kReady:
+        break;
+      case PackageJournal::NewPackage::kExists:
+        return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
+      case PackageJournal::NewPackage::kRefused:
+        return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+    }
   }
-  auto package = ResolvePackage(root_name, xuid, data);
+  auto package = ResolvePackage(root_name, xuid, data, /*is_new=*/true);
   REX_ASSERT(package != nullptr);
 
   {
@@ -376,12 +445,16 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   auto package_path = ResolvePackagePath(xuid, data);
+  if (data.content_type != rex::kernel::XContentType::kMarketplaceContent &&
+      !IsOtherTitle(data.title_id) && !journal_.Recover(package_path)) {
+    return Err<u32>(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
   std::error_code ec;
   if (!std::filesystem::exists(package_path, ec) ||
       !IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
-  auto package = ResolvePackage(root_name, xuid, data);
+  auto package = ResolvePackage(root_name, xuid, data, /*is_new=*/false);
   if (!package) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
@@ -399,17 +472,20 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
 }
 
 Result<void> ContentManager::CloseContent(const std::string_view root_name) {
-  std::string open_root_name;
-  {
-    std::lock_guard lock(mutex_);
-    auto it = open_packages_.find(string::StringKeyIgnoreCase(root_name));
-    if (it == open_packages_.end()) {
-      return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
-    }
-    open_root_name = it->first.GetView();
+  std::unique_ptr<ContentPackage> package = DetachPackage(root_name);
+  if (!package) {
+    return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
-  CloseOpenedFilesFromContent(open_root_name);
-  DetachPackage(open_root_name);
+  return FinishPackage(std::move(package));
+}
+
+Result<void> ContentManager::FinishPackage(std::unique_ptr<ContentPackage> package) {
+  const std::filesystem::path package_path = package->GetPackagePath();
+  const std::shared_ptr<PackageWriteGuard> guard = package->GetGuard();
+  package.reset();
+  if (guard && !journal_.Finish(package_path, guard->Close())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_FUNCTION_FAILED));
+  }
   return Ok();
 }
 
@@ -469,10 +545,23 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
     }
 
+    // The journal logs, which this lock does not allow. The entry in installing_ keeps the package
+    // closed meanwhile.
+    installing_.push_back(package_path);
+    lock.unlock();
     std::error_code ec;
-    auto dir_removed = std::filesystem::remove_all(package_path, ec);
-    if (ec ||
-        std::filesystem::status(package_path, ec).type() != std::filesystem::file_type::not_found) {
+    bool dir_removed;
+    if (data.content_type == rex::kernel::XContentType::kMarketplaceContent) {
+      dir_removed = std::filesystem::remove_all(package_path, ec) != 0;
+    } else {
+      dir_removed = journal_.Remove(package_path, ec);
+    }
+    const bool refused = ec || std::filesystem::status(package_path, ec).type() !=
+                                   std::filesystem::file_type::not_found;
+    lock.lock();
+    std::erase(installing_, package_path);
+    install_done_.notify_all();
+    if (refused) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
     }
 
@@ -489,7 +578,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
       SaveEnableEntriesLocked(warnings);
     }
 
-    if (dir_removed == 0 && !header_removed) {
+    if (!dir_removed && !header_removed) {
       return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
     }
   }
@@ -502,6 +591,10 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath() {
   auto user_name = rex::string::to_path(user_profile_.GetName());
 
   return root_path_ / title_id / kGameUserContentDirName / user_name;
+}
+
+bool ContentManager::IsOtherTitle(u32 title_id) const {
+  return title_id != kernel::kRunningTitleID && title_id != FindRunningTitleID();
 }
 
 std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_view root_name) {

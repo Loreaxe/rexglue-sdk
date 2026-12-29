@@ -15,6 +15,8 @@
 #include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +30,8 @@
 #include <rex/result.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/title_lifecycle.h>
+#include <rex/filesystem/mount.h>
+#include "xam/package_journal.h"
 #include "xam/xam_title.h"
 #include <rex/kernel/types/status.h>
 #include <rex/string/text.h>
@@ -58,11 +62,46 @@ void LogWarnings(const std::vector<std::string>& warnings);
 
 }  // namespace detail
 
+/** Has an open package copied aside before its first change and remembers what the host refused. */
+class PackageWriteGuard final : public filesystem::IWriteGuard {
+ public:
+  /**
+   * @param journal The journal, which outlives the open package.
+   * @param package_path The package.
+   * @param is_new True for a package that was just created. It has no earlier state to copy.
+   */
+  PackageWriteGuard(PackageJournal& journal, std::filesystem::path package_path, bool is_new);
+
+  [[nodiscard]] bool BeforeChange() override;
+  void OnWriteFailed(std::string_view path) override;
+  void OnRemade(std::string_view path) override;
+
+  /**
+   * Ends the watch when the package closes. A file the title still holds stays usable, but no new
+   * change starts.
+   *
+   * @return True when a file is left that the host refused to write.
+   */
+  bool Close();
+
+ private:
+  std::mutex mutex_;
+  PackageJournal* journal_; /**< Null after Close. */
+  std::filesystem::path package_path_;
+  bool prepared_;
+  std::set<std::string> failed_; /**< Paths in lower case. */
+};
+
 class ContentPackage {
  public:
+  /**
+   * @param read_only True to mount a folder that takes no writes.
+   * @param guard Asked about each change, null for none.
+   */
   ContentPackage(filesystem::IFileSystem& file_system, u32 device_index,
                  const std::string_view root_name, const kernel::XCONTENT_AGGREGATE_DATA& data,
-                 const std::filesystem::path& package_path);
+                 const std::filesystem::path& package_path, bool read_only,
+                 std::shared_ptr<PackageWriteGuard> guard);
   ~ContentPackage();
 
   void LoadPackageLicenseMask(const std::filesystem::path& header_path);
@@ -73,6 +112,9 @@ class ContentPackage {
 
   u32 GetPackageLicense() const { return license_; }
 
+  /** Returns the guard, null for a package that is not journaled. */
+  const std::shared_ptr<PackageWriteGuard>& GetGuard() const { return guard_; }
+
  private:
   filesystem::IFileSystem& file_system_;
   std::string root_name_;
@@ -80,6 +122,7 @@ class ContentPackage {
   std::filesystem::path package_path_;
   kernel::XCONTENT_AGGREGATE_DATA content_data_;
   u32 license_ = 0;
+  std::shared_ptr<PackageWriteGuard> guard_;
 };
 
 class ContentManager final : public rex::xam::IContentManager {
@@ -127,6 +170,8 @@ class ContentManager final : public rex::xam::IContentManager {
   /** Returns the title ID of the executable, 0 when the executable has no execution info. */
   u32 GetTitleID() const;
   Result<u32> GetContentDeviceID(std::string_view root_name) const override;
+  [[nodiscard]] bool IsWritingContent() const override { return journal_.IsWriting(); }
+  [[nodiscard]] bool TakeWriteFailure() override { return journal_.TakeFailure(); }
 
   /**
    * Returns the XDBF data of the executable, which reports invalid when the executable has no XDBF
@@ -145,7 +190,8 @@ class ContentManager final : public rex::xam::IContentManager {
   };
 
   std::unique_ptr<ContentPackage> ResolvePackage(const std::string_view root_name, u64 xuid,
-                                                 const kernel::XCONTENT_AGGREGATE_DATA& data);
+                                                 const kernel::XCONTENT_AGGREGATE_DATA& data,
+                                                 bool is_new);
   std::unique_ptr<rex::filesystem::IXDBFTitleData> GetModuleXDBF(
       const kernel::ILoadedModule& exec_module) const;
   std::filesystem::path ResolvePackageRoot(u64 xuid, rex::kernel::XContentType content_type,
@@ -174,6 +220,8 @@ class ContentManager final : public rex::xam::IContentManager {
   bool IsInstalling(const std::filesystem::path& install_path) const;
   void WaitForInstall(const std::filesystem::path& install_path) const;
   void WaitForInstalls() const;
+  bool IsOtherTitle(u32 title_id) const;
+  Result<void> FinishPackage(std::unique_ptr<ContentPackage> package);
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
 
@@ -181,6 +229,8 @@ class ContentManager final : public rex::xam::IContentManager {
   std::atomic<int> device_count_{0};
   std::filesystem::path root_path_;
   rex::xam::UserProfile& user_profile_;
+
+  PackageJournal journal_;
 
   mutable rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};
   std::unordered_map<string::StringKeyIgnoreCase, std::unique_ptr<ContentPackage>,

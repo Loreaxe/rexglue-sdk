@@ -114,8 +114,7 @@ Result<void> GuardedLayer::Remove(std::string_view path) {
   return inner_->Remove(path);
 }
 
-Result<void> GuardedLayer::Move(std::string_view from, std::string_view to,
-                                bool replace_existing) {
+Result<void> GuardedLayer::Move(std::string_view from, std::string_view to, bool replace_existing) {
   if (!guard_->BeforeChange()) {
     return Err(Refused(from));
   }

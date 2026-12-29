@@ -104,9 +104,12 @@ class IContentManager : public NonCopyable {
                                                 const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
 
   /**
-   * Unmounts the package under a root name and closes its open files.
+   * Unmounts the package under a root name. A file the title still has open stays open until the
+   * title closes its handle. Closing it here would free a handle number that the next object takes,
+   * and the title would later close that object instead.
    *
-   * @return Ok, or X_ERROR_FILE_NOT_FOUND.
+   * @return Ok, X_ERROR_FILE_NOT_FOUND, or X_ERROR_FUNCTION_FAILED when a write to the package
+   * failed. The package is back in the state it was opened in then.
    */
   [[nodiscard]] virtual Result<void> CloseContent(std::string_view root_name) = 0;
 
@@ -225,6 +228,18 @@ class IContentManager : public NonCopyable {
    * @param root_name The root name of an open package.
    */
   [[nodiscard]] virtual Result<u32> GetContentDeviceID(std::string_view root_name) const = 0;
+
+  /**
+   * Reports whether a package is part written, from the first change to the end of the close. A
+   * host that is asked to quit waits for this, as the title may be stopped in the middle of a save.
+   */
+  [[nodiscard]] virtual bool IsWritingContent() const = 0;
+
+  /**
+   * Returns whether the host refused to store a package since the last call. The last good state of
+   * the package is kept in every case. Many titles do not look at the result of a close.
+   */
+  [[nodiscard]] virtual bool TakeWriteFailure() = 0;
 };
 
 }  // namespace rex::xam
