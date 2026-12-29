@@ -111,6 +111,11 @@ Result<size_t> HostFile::Write(u64 offset, std::span<const u8> buffer) {
                  &overlapped)) {
     return Err<size_t>(HostError("write", path_));
   }
+  // A disk with room for a part of the bytes takes that part and reports success.
+  if (bytes_written != buffer.size()) {
+    SetLastError(ERROR_DISK_FULL);
+    return Err<size_t>(HostError("write", path_));
+  }
   return static_cast<size_t>(bytes_written);
 }
 
