@@ -9,7 +9,7 @@
  */
 
 /*
- * Parts of the translation wrappers are based on XenonRecomp and UnleashedRecomp.
+ * Parts of the translation wrappers are based on XenonRecomp.
  */
 
 #pragma once
@@ -857,53 +857,56 @@ R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister&
 }
 
 /**
- * Calls recompiled code on the thread's register file by the guest calling convention.
+ * Calls a recompiled function from native code on an existing register file.
  *
- * @tparam R The return type, read from r3 or f1.
- * @param ctx The register file of the calling thread.
+ * Every register keeps its value across the call except fpscr, which stays as the function left it.
+ * An exception out of the function leaves the register file as it was at the throw.
+ *
+ * @tparam R The return type.
+ * @param fn The recompiled function.
+ * @param args The arguments, whose types give their places.
  */
 template <typename R, typename... Args>
 R Call(PPCContext& ctx, u8* base, PPCFunc& fn, Args... args) {
-  const PPCContext saved = ctx;
-  constexpr bool kHidden = HiddenReturnType<R>;
+  const PPCContext caller = ctx;
   u32 result_storage = 0;
-  auto tpl = [&] {
-    if constexpr (kHidden) {
-      return std::make_tuple(u32{0}, args...);
-    } else {
-      return std::make_tuple(args...);
-    }
-  }();
-  constexpr u32 kStackBytes =
-      ((kHidden ? GetStackArgumentBytes<u32, Args...>() : GetStackArgumentBytes<Args...>()) + 15) &
-      ~15u;
-  constexpr u32 kStorageBytes = HiddenReturnBytes<R>();
-  OpenCallFrame(ctx, base, kStackBytes + kStorageBytes);
-  if constexpr (kHidden) {
-    result_storage = ctx.r1.u32 + kLinkageSize + kStackBytes;
-    std::get<0>(tpl) = result_storage;
+  if constexpr (HiddenReturnType<R>) {
+    // From r1 up the frame holds the linkage area, the stack arguments and the result.
+    constexpr u32 kArgumentBytes = (GetStackArgumentBytes<u32, Args...>() + 15) & ~15u;
+    OpenCallFrame(ctx, base, kArgumentBytes + HiddenReturnBytes<R>());
+    result_storage = ctx.r1.u32 + kLinkageSize + kArgumentBytes;
+    TranslateArgsToGuest(ctx, base, std::tuple<u32, Args...>(result_storage, args...));
+  } else {
+    constexpr u32 kArgumentBytes = (GetStackArgumentBytes<Args...>() + 15) & ~15u;
+    OpenCallFrame(ctx, base, kArgumentBytes);
+    TranslateArgsToGuest(ctx, base, std::tuple<Args...>(args...));
   }
-  TranslateArgsToGuest(ctx, base, tpl);
+
   fn(ctx, base);
+
   const PPCRegister r3 = ctx.r3;
   const PPCRegister f1 = ctx.f1;
   const PPCVRegister v1 = ctx.v1;
   const PPCFPSCRRegister fpscr = ctx.fpscr;
-  ctx = saved;
+  ctx = caller;
   ctx.fpscr = fpscr;
   return LoadGuestResult<R>(base, r3, f1, v1, result_storage);
 }
 
 /**
- * Calls recompiled code on the calling thread's register file.
+ * Calls a recompiled function on the registers of the calling thread, which must have a thread
+ * state.
  *
- * @tparam TArgs The argument types, deduced from argv.
+ * @tparam Result The type the result registers convert to.
+ * @param entry The recompiled function, not null.
+ * @param values The arguments, whose types give their places.
  */
-template <typename T, typename... TArgs>
-T HostToGuestCall(PPCFunc* func, TArgs&&... argv) {
-  const BoundThread bound = GetBoundThread();
-  REX_ASSERT(bound.ctx && func, "HostToGuestCall needs a bound thread state and a function");
-  return Call<T>(*bound.ctx, bound.base, *func, std::forward<TArgs>(argv)...);
+template <typename Result, typename... Values>
+Result HostToGuestCall(PPCFunc* entry, Values... values) {
+  REX_ASSERT(entry != nullptr, "A guest call needs a function");
+  const auto [registers, memory] = GetBoundThread();
+  REX_ASSERT(registers != nullptr, "A guest call needs a thread with a register file");
+  return Call<Result>(*registers, memory, *entry, values...);
 }
 
 }  // namespace rex::ppc
