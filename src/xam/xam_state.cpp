@@ -52,7 +52,7 @@ XAMTitle::XAMTitle(const XAMKernelInterfaces& title)
 XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
   app_manager_ = std::make_unique<rex::xam::AppManager>();
   user_profile_ = std::make_unique<rex::xam::UserProfile>();
-  content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_);
+  content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_, ReadContentLayout());
   user_profile_->SetContentManager(*content_manager_,
                                    [this] { return content_manager_->GetTitleID(); });
   achievement_manager_ = std::make_unique<AchievementManager>();

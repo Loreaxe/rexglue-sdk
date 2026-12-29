@@ -126,13 +126,23 @@ class ContentPackage {
   std::shared_ptr<PackageWriteGuard> guard_;
 };
 
+/** Where content is on the host, from the settings kernel.single_profile and the two after it. */
+struct ContentLayout {
+  bool single_profile = false;    /**< The user root is the folder of the one profile. */
+  std::string title_folders;      /**< TITLEID=Folder pairs split by ;. */
+  std::filesystem::path dlc_root; /**< Extracted downloaded content of the running title. */
+};
+
+ContentLayout ReadContentLayout();
+
 class ContentManager final : public rex::xam::IContentManager {
  public:
   /**
    * @param title The kernel interfaces of the title. The user data root is taken from it.
    * @param user_profile The signed in profile.
    */
-  ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile);
+  ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile,
+                 const ContentLayout& layout = {});
   ~ContentManager() override;
 
   std::vector<kernel::XCONTENT_AGGREGATE_DATA> ListContent(u32 device_id, u64 xuid,

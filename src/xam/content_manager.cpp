@@ -182,19 +182,29 @@ std::map<u32, std::string> ParseTitleFolders(std::string_view text) {
 
 }  // namespace
 
-ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
-    : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {
+ContentLayout ReadContentLayout() {
   const XAMSettings& settings = GetXAMSettings();
+  ContentLayout layout;
   if (settings.single_profile) {
-    single_profile_ = settings.single_profile->Get();
+    layout.single_profile = settings.single_profile->Get();
   }
   if (settings.content_title_folders) {
-    title_folders_ = ParseTitleFolders(settings.content_title_folders->Get());
+    layout.title_folders = settings.content_title_folders->Get();
   }
   if (settings.dlc_root) {
-    dlc_root_ = settings.dlc_root->Get();
+    layout.dlc_root = settings.dlc_root->Get();
   }
+  return layout;
 }
+
+ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile,
+                               const ContentLayout& layout)
+    : title_(title),
+      root_path_(title.user_data_root),
+      single_profile_(layout.single_profile),
+      title_folders_(ParseTitleFolders(layout.title_folders)),
+      dlc_root_(layout.dlc_root),
+      user_profile_(user_profile) {}
 
 ContentManager::~ContentManager() {
   // A file the title never closed may outlive this and its journal. The copy of a package that was

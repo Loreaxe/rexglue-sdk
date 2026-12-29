@@ -113,9 +113,6 @@ class PackageJournal : public NonCopyable {
   /** Reports whether a package is part written. */
   [[nodiscard]] bool IsWriting() const;
 
-  /** Notes that the host refused to store a package. */
-  void NoteFailure() { failed_ = true; }
-
   /** Returns whether the host refused to store a package since the last call. */
   [[nodiscard]] bool TakeFailure() { return failed_.exchange(false); }
 
