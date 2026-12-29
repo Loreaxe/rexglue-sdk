@@ -273,7 +273,9 @@ over. A warmed or tunnelled game plane carrying nothing is not a session and pin
 
 ## Reachability, recovery and hygiene (from the original-Xbox fork review, 2026-10-07)
 
-Taken from Creesic's `codex/rexnet-original-xbox` branch where it was generic:
+Taken from the `codex/rexnet-original-xbox` branch of `Creesic/rexglue-sdk` (commit 4b7f60cc, by
+David, Creesic on GitHub) where it was generic. The branch has the SDK's BSD 3-Clause license, and
+these parts keep it:
 
 - **Each node publishes its own reachability record** (`rexnet/v1/peer/<id>`) as a DHT
   provider record, at every heartbeat until a DHT node stores it and then every ten

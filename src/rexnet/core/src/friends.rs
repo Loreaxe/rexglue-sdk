@@ -6,6 +6,9 @@
 //
 // @license     BSD 3-Clause License
 //              See LICENSE file in the project root for full license text.
+//
+// @remarks     Parts taken from Creesic/rexglue-sdk, branch codex/rexnet-original-xbox, commit
+//              4b7f60cc, by David (Creesic), under the same license.
 
 //! Local friend list (design spec §8.2).
 //!

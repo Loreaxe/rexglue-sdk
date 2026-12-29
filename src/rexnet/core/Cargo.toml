@@ -2,7 +2,8 @@
 name = "rexnet-core"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+# The sources are under the license of the SDK, src/stream/ is MIT.
+license = "BSD-3-Clause AND MIT"
 description = "Serverless P2P control plane for RexNet (libp2p). Contains no Xbox concepts."
 publish = false
 
