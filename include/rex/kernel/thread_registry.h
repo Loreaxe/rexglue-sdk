@@ -237,7 +237,7 @@ struct CompletionOptions {
 };
 
 /** Completes overlapped operations. */
-REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
+REX_DECLARE_INTERFACE(IOverlappedDispatcher, 2)
   virtual ~IOverlappedDispatcher() = default;
 
   /**
@@ -247,6 +247,25 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
    * @param options The result, extended error and length to write.
    */
   virtual void Complete(u32 overlapped, const CompletionOptions& options) = 0;
+
+  /**
+   * Marks an overlapped operation pending for the calling guest thread. CompletePending ends it.
+   *
+   * @param overlapped The guest address of the XOVERLAPPED.
+   */
+  virtual void MarkPending(u32 overlapped) = 0;
+
+  /**
+   * Completes an operation MarkPending marked, from any thread. A completion routine runs on the
+   * thread that marked it.
+   *
+   * @param overlapped The guest address of the XOVERLAPPED.
+   * @param options The result, extended error and length to write.
+   */
+  virtual void CompletePending(u32 overlapped, const CompletionOptions& options) = 0;
+
+  /** Runs work on the dispatch thread, after the work queued before it. Returns at once. */
+  virtual void Post(rex::MoveOnlyFunction<void()> work) = 0;
 
   /**
    * Runs the writes that complete an overlapped block, result first and then event.
