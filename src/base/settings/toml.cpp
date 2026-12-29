@@ -79,6 +79,33 @@ void RemoveEntry(toml::table& root, std::string_view name) {
   }
 }
 
+/** Moves a value to a new name, unless the new name has one. Does nothing without the value. */
+Result<void> MoveValue(toml::table& root, std::string_view old_name, const std::string& new_name) {
+  const std::vector<std::string_view> parts = SplitName(old_name);
+  const std::string key(parts.back());
+  toml::table* table = &root;
+  for (size_t i = 0; i + 1 < parts.size(); ++i) {
+    table = table->get_as<toml::table>(parts[i]);
+    if (!table) {
+      return Ok();
+    }
+  }
+  const toml::node* found = table->get(key);
+  if (!found || found->is_table()) {
+    return Ok();
+  }
+  toml::table kept;
+  kept.insert_or_assign(key, *found);
+  // The old name goes first, since the new one may need a table in its place.
+  RemoveEntry(root, old_name);
+  auto target = TableFor(root, new_name);
+  if (!target) {
+    return std::unexpected(target.error());
+  }
+  (*target)->insert(SplitName(new_name).back(), *kept.get(key));
+  return Ok();
+}
+
 template <typename T>
 bool ParseNumber(const std::string& text, T& out) {
   const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
@@ -214,6 +241,12 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   toml::table root = std::move(*parsed);
   {
     std::lock_guard registry_lock(state_->mutex);
+    // An old name left in the file would set its setting again at the next start.
+    for (const auto& [old_name, new_name] : state_->aliases) {
+      if (state_->settings.contains(new_name) && !state_->settings.contains(old_name)) {
+        REX_TRY_VOID(MoveValue(root, old_name, new_name));
+      }
+    }
     for (auto& [name, setting] : state_->settings) {
       const SettingEntry entry = setting->GetEntry();
       if (setting->GetConstraints().no_save) {

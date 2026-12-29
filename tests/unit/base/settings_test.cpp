@@ -217,6 +217,28 @@ REX_TEST_CASE("settings: alias maps an old name", "[base][settings]") {
   REQUIRE(notices == 1);
 }
 
+REX_TEST_CASE("settings: save writes a value of an old name under the new one",
+              "[base][settings]") {
+  rex::test::TempFolder folder("rex_settings_old_name_");
+  const std::filesystem::path file = folder.path / "settings.toml";
+  std::ofstream(file) << "audio = 0.5\nold_gain = 0.25\n";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    // The first is the name of the table the new name needs.
+    REX_SETTINGS().AddAlias("audio", "audio.gain");
+    REX_SETTINGS().AddAlias("old_gain", "audio.gain");
+    REQUIRE(REX_SETTINGS().Load(file));
+    REQUIRE(audio.gain.Set(SettingLayer::kRuntime, 0.75));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  std::ifstream in(file);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  CHECK(text.find("old_gain") == std::string::npos);
+  CHECK(text.find("[audio]") != std::string::npos);
+  CHECK(text.find("gain = 0.75") != std::string::npos);
+}
+
 REX_TEST_CASE("settings: find resolves an old name", "[base][settings]") {
   RunInInit([] {
     AudioOwner audio;
