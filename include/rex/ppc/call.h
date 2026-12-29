@@ -36,24 +36,15 @@
 
 namespace rex::ppc {
 
-/** Returns a default constructed tuple of the parameter types of a function pointer. */
-template <typename R, typename... Params>
-constexpr auto FunctionArgs(R (*)(Params...)) noexcept {
-  return std::tuple<Params...>{};
-}
-
-/** True for the 32 and 64 bit floating point types, which travel in float registers. */
-template <typename T>
-inline constexpr bool is_float_v = std::disjunction_v<std::is_same<T, f32>, std::is_same<T, f64>>;
-
 template <typename T>
 concept BigEndianType = is_be_type_v<T>;
 
 template <typename T>
 concept MappedPtrType = memory::is_mapped_ptr_v<T>;
 
+/** An f32 or an f64, which travel in float registers. */
 template <typename T>
-concept FloatType = is_float_v<T>;
+concept FloatType = std::same_as<T, f32> || std::same_as<T, f64>;
 
 /** A 128 bit vector value, which travels in v1 to v13 or in a 16 byte aligned stack slot pair. */
 template <typename T>
@@ -106,6 +97,10 @@ constexpr bool IsRightJustified(size_t size) {
 template <typename T>
 concept PlainType = !std::is_pointer_v<T> && !BigEndianType<T> && !MappedPtrType<T> &&
                     !VectorType<T> && !ByValueType<T>;
+
+/** A plain type that travels in an argument slot, which an integer, a bool and an enum do. */
+template <typename T>
+concept SlotType = PlainType<T> && !FloatType<T>;
 
 /**
  * Where one argument travels. The argument image is an array of 8 byte slots, the first 8 of them
@@ -161,6 +156,12 @@ constexpr u64 ToRegister([[maybe_unused]] const u8* base, const T& value) noexce
   } else {
     return static_cast<u64>(value);
   }
+}
+
+/** Converts the content of an integer register to an integer, a bool or an enum. */
+template <SlotType T>
+constexpr T FromRegister(u64 content) noexcept {
+  return static_cast<T>(content);
 }
 
 }  // namespace detail
@@ -412,14 +413,17 @@ struct ArgTranslator {
     return GetVectorArgumentValue(ctx, base, arg);
   }
 
-  /** Reads a float, integer, bool or enum argument. */
-  template <PlainType T>
+  /** Reads an integer, bool or enum argument from the register or stack slot of its place. */
+  template <SlotType T>
   static constexpr T GetValue(PPCContext& ctx, u8* base, const ArgPlace& arg) noexcept {
-    if constexpr (FloatType<T>) {
-      return static_cast<T>(GetFloatArgumentValue(ctx, base, arg, std::is_same_v<T, f32>));
-    } else {
-      return static_cast<T>(GetIntegerArgumentValue<sizeof(T)>(ctx, base, arg.slot));
-    }
+    return detail::FromRegister<T>(GetIntegerArgumentValue<sizeof(T)>(ctx, base, arg.slot));
+  }
+
+  /** Reads a float argument, which a register holds in double precision for both types. */
+  template <FloatType T>
+  static T GetValue(PPCContext& ctx, u8* base, const ArgPlace& arg) noexcept {
+    constexpr bool kSingle = sizeof(T) == sizeof(f32);
+    return static_cast<T>(GetFloatArgumentValue(ctx, base, arg, kSingle));
   }
 
   /**
@@ -461,12 +465,6 @@ struct ArgTranslator {
     }
   }
 };
-
-/** Reports whether a type is float or double. */
-template <typename T>
-constexpr bool IsFloatType() {
-  return is_float_v<T>;
-}
 
 namespace detail {
 
@@ -568,28 +566,6 @@ constexpr auto PlaceSignatureArgs(R (*)(Args...)) {
 template <auto Func>
 constexpr auto PlaceFunctionArgs() {
   return PlaceSignatureArgs(Func);
-}
-
-/** The place of parameter I of a function known at compile time. */
-template <auto Func, size_t I>
-struct ArgPlaceT {
-  static constexpr ArgPlace value = PlaceFunctionArgs<Func>()[I];
-};
-
-/**
- * Reads the arguments of a native function from the guest registers and stack.
- *
- * @tparam Func The native function, whose signature gives the places.
- * @param tpl Receives one value per parameter.
- */
-template <auto Func, typename... TArgs>
-void TranslateArgsToHost([[maybe_unused]] PPCContext& ctx, [[maybe_unused]] u8* base,
-                         [[maybe_unused]] std::tuple<TArgs...>& tpl) noexcept {
-  static constexpr auto kPlaces = PlaceFunctionArgs<Func>();
-  static_assert(kPlaces.size() == sizeof...(TArgs), "The tuple needs one element per parameter");
-  [&]<size_t... I>(std::index_sequence<I...>) {
-    ((std::get<I>(tpl) = ArgTranslator::GetValue<TArgs>(ctx, base, kPlaces[I])), ...);
-  }(std::index_sequence_for<TArgs...>{});
 }
 
 /**
@@ -697,6 +673,54 @@ inline void ThrowIfStopRequested(const PPCContext& ctx) {
   }
 }
 
+/** Stores the result of a native function for its guest caller. */
+template <typename R>
+class ResultWriter {
+ public:
+  /** Keeps the address of a hidden return, because the native function may change r3. */
+  ResultWriter(PPCContext& ctx, u8* base) : ctx_(ctx), base_(base), hidden_pointer_(ctx.r3.u32) {}
+
+  /** Runs a callable that returns R and stores what it returns. */
+  template <typename Run>
+  void StoreResultOf(const Run& run) const {
+    const R result = run();
+    // Keeps the writes of the function to the register file ahead of the result.
+    asm volatile("" ::: "memory");
+    StoreHostResult(ctx_, base_, hidden_pointer_, result);
+  }
+
+ private:
+  PPCContext& ctx_;
+  u8* base_;
+  u32 hidden_pointer_;
+};
+
+/** Leaves the result registers alone for a function that returns nothing. */
+template <>
+class ResultWriter<void> {
+ public:
+  ResultWriter(PPCContext&, u8*) {}
+
+  template <typename Run>
+  void StoreResultOf(const Run& run) const {
+    run();
+  }
+};
+
+/**
+ * Calls a native function with each parameter read from its place, and stores the result.
+ *
+ * @tparam Func The native function.
+ * @param signature Func again, which gives the types.
+ */
+template <auto Func, typename R, typename... Params, size_t... I>
+void CallNative(PPCContext& ctx, [[maybe_unused]] u8* base,
+                [[maybe_unused]] R (*signature)(Params...), std::index_sequence<I...>) {
+  [[maybe_unused]] static constexpr auto kPlaces = PlaceFunctionArgs<Func>();
+  ResultWriter<R>(ctx, base).StoreResultOf(
+      [&]() -> R { return Func(ArgTranslator::GetValue<Params>(ctx, base, kPlaces[I])...); });
+}
+
 }  // namespace detail
 
 /**
@@ -719,20 +743,8 @@ __attribute__((noinline)) void GuestToHostThunk(PPCContext& ctx, u8* base) {
   const rex::platform::HostCallDepth host_call_depth;
 #endif
 
-  // The function may change r3, so the address of a hidden return is taken first.
-  const u32 hidden_pointer = ctx.r3.u32;
-  auto args = FunctionArgs(Func);
-  TranslateArgsToHost<Func>(ctx, base, args);
-
-  using Result = decltype(std::apply(Func, args));
-  if constexpr (std::is_void_v<Result>) {
-    std::apply(Func, args);
-  } else {
-    const Result result = std::apply(Func, args);
-    // Keeps the writes of the function to the register file ahead of the result.
-    asm volatile("" ::: "memory");
-    StoreHostResult(ctx, base, hidden_pointer, result);
-  }
+  detail::CallNative<Func>(ctx, base, Func,
+                           std::make_index_sequence<PlaceFunctionArgs<Func>().size()>{});
   detail::ThrowIfStopRequested(ctx);
 }
 

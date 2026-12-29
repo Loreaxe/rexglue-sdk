@@ -138,6 +138,15 @@ REX_TEST_CASE("A place starts empty and an empty list has no places", "[ppc][hoo
   STATIC_REQUIRE(PlaceFunctionArgs<+[] {}>().size() == 0);
 }
 
+REX_TEST_CASE("Only f32 and f64 are float types", "[ppc][hook_shapes]") {
+  STATIC_REQUIRE(FloatType<f32>);
+  STATIC_REQUIRE(FloatType<f64>);
+  STATIC_REQUIRE_FALSE(FloatType<long double>);
+  STATIC_REQUIRE_FALSE(FloatType<u32>);
+  STATIC_REQUIRE_FALSE(FloatType<rex::be_f32>);
+  STATIC_REQUIRE_FALSE(FloatType<f32*>);
+}
+
 REX_TEST_CASE("Floats use up the slots of the integers after them", "[ppc][hook_shapes]") {
   constexpr auto kPlaces = PlaceArgs<f32, f64, f32, f64, f32, f64, f32, u32, u32>();
   STATIC_REQUIRE(kPlaces[6].fpr == 6);
