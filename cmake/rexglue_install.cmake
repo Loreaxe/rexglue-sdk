@@ -303,7 +303,10 @@ if (NOT WIN32 OR MINGW)
   )
 endif ()
 install(FILES thirdparty/inja/LICENSE DESTINATION ${_licenses}/inja)
-install(FILES thirdparty/excrypt/LICENSE DESTINATION ${_licenses}/excrypt)
+install(FILES thirdparty/excrypt/LICENSE docs/licenses/excrypt/LICENSE-cppDES
+              docs/licenses/excrypt/LICENSE-Gladman-SHA2 docs/licenses/excrypt/LICENSE-TinySHA1
+        DESTINATION ${_licenses}/excrypt
+)
 install(FILES thirdparty/spdlog/LICENSE DESTINATION ${_licenses}/spdlog)
 install(FILES thirdparty/VulkanMemoryAllocator/LICENSE.txt
         DESTINATION ${_licenses}/VulkanMemoryAllocator
@@ -325,10 +328,19 @@ install(FILES docs/licenses/stb/LICENSE DESTINATION ${_licenses}/stb)
 install(FILES docs/licenses/ProggyFonts/LICENSE DESTINATION ${_licenses}/ProggyFonts)
 install(FILES docs/licenses/XenonRecomp/LICENSE DESTINATION ${_licenses}/XenonRecomp)
 install(FILES docs/licenses/XenosRecomp/LICENSE DESTINATION ${_licenses}/XenosRecomp)
+install(FILES docs/licenses/CodeAurora/LICENSE DESTINATION ${_licenses}/CodeAurora)
+install(FILES docs/licenses/DirectXTex/LICENSE DESTINATION ${_licenses}/DirectXTex)
+install(FILES docs/licenses/freedreno/LICENSE DESTINATION ${_licenses}/freedreno)
+install(FILES docs/licenses/fxaa/LICENSE DESTINATION ${_licenses}/fxaa)
+install(FILES docs/licenses/radeon/LICENSE DESTINATION ${_licenses}/radeon)
+install(FILES docs/licenses/UEViewer/LICENSE DESTINATION ${_licenses}/UEViewer)
+install(FILES docs/licenses/VIXL/LICENCE DESTINATION ${_licenses}/VIXL)
+if (REXGLUE_ENABLE_REXNET)
+  install(FILES docs/licenses/libp2p-stream/LICENSE DESTINATION ${_licenses}/libp2p-stream)
+endif ()
 if (REXGLUE_GPU_D3D12)
   install(FILES docs/licenses/dxbc/LICENSE DESTINATION ${_licenses}/dxbc)
   install(FILES docs/licenses/dxc/LICENSE.TXT DESTINATION ${_licenses}/dxc)
-  install(FILES docs/licenses/fxaa/LICENSE DESTINATION ${_licenses}/fxaa)
 endif ()
 if (APPLE)
   install(

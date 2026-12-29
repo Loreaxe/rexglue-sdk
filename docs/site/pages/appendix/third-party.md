@@ -28,7 +28,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | inja | submodule | [pantor/inja](https://github.com/pantor/inja) v3.5.0 | MIT | `rexglue` tool | attribution |
 | nlohmann-json | inside inja | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | MIT | `rexglue` tool | attribution |
 | tracy | submodule | [wolfpld/tracy](https://github.com/wolfpld/tracy) v0.13.1 | BSD-3-Clause | `TracyClient` when `REXGLUE_ENABLE_TRACY` is on | attribution |
-| excrypt | submodule | [emoose/ExCrypt](https://github.com/emoose/ExCrypt) `0880945` | BSD-3-Clause | `rexfilesystem`, `rexkernel` | attribution |
+| excrypt | submodule | [emoose/ExCrypt](https://github.com/emoose/ExCrypt) `0880945` | BSD-3-Clause, and the licenses of its parts below | `rexfilesystem`, `rexkernel` | attribution |
 | excrypt-overlay | vendored | our own replacement for `excrypt_bn_mod.cpp` | BSD-3-Clause, `LICENSE` of the SDK | as excrypt | as the SDK |
 | spdlog | submodule | [gabime/spdlog](https://github.com/gabime/spdlog) `79524dd` | MIT | `rexbase` | attribution |
 | tlsf | submodule | [mattconte/tlsf](https://github.com/mattconte/tlsf) `deff9ab` | BSD-3-Clause, text in `docs/licenses` | `rexkernel`, installed library | attribution |
@@ -50,6 +50,17 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | XenonRecomp | [hedge-dev/XenonRecomp](https://github.com/hedge-dev/XenonRecomp) | MIT | `docs/licenses/XenonRecomp/LICENSE` | `rex/ppc` headers, `rexglue` tool | attribution |
 | XenosRecomp | [hedge-dev/XenosRecomp](https://github.com/hedge-dev/XenosRecomp) | MIT | `docs/licenses/XenosRecomp/LICENSE` | `rexxenos`, `rexglue` tool | attribution |
 | ProggyTiny | [bluescan/proggyfonts](https://github.com/bluescan/proggyfonts) `139ec08` | MIT | `docs/licenses/ProggyFonts/LICENSE` | `rexui` | attribution |
+| SHA-2 of Brian Gladman | inside ExCrypt, `excrypt_sha2.c` | BSD-like, by Brian Gladman | `docs/licenses/excrypt/LICENSE-Gladman-SHA2` | as excrypt | attribution |
+| TinySHA1 | inside ExCrypt, `excrypt_sha.c`, from [mohaps/TinySHA1](https://github.com/mohaps/TinySHA1) | ISC | `docs/licenses/excrypt/LICENSE-TinySHA1` | as excrypt | attribution |
+| cppDES | inside ExCrypt, `excrypt_des.c`, from [fffaraz/cppDES](https://github.com/fffaraz/cppDES) | MIT | `docs/licenses/excrypt/LICENSE-cppDES` | as excrypt | attribution |
+| UEViewer | [gildor2/UEViewer](https://github.com/gildor2/UEViewer), the 2D tiling in `src/xenos/texture_layout.cpp` | MIT | `docs/licenses/UEViewer/LICENSE` | `rexxenos` | attribution |
+| DirectXTex | [microsoft/DirectXTex](https://github.com/microsoft/DirectXTex), the small float conversions in `src/xenos/format.cpp` and the shader translators | MIT | `docs/licenses/DirectXTex/LICENSE` | `rexxenos`, Xenos graphics driver modules | attribution |
+| freedreno | [freedreno/freedreno](https://github.com/freedreno/freedreno) `includes/instr-a2xx.h`, in `include/rex/xenos/ucode.h` | MIT | `docs/licenses/freedreno/LICENSE` | `rexxenos`, installed headers | attribution |
+| amd-gpu | [freedreno/amd-gpu](https://github.com/freedreno/amd-gpu), the yamato register names and the PM4 packet types in `include/rex/xenos` | BSD-3-Clause, Code Aurora Forum | `docs/licenses/CodeAurora/LICENSE` | `rexxenos`, installed headers | attribution |
+| radeon headers | [Linux](https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/radeon) `r500_reg.h`, display register names in `register_table.inc` | MIT | `docs/licenses/radeon/LICENSE` | `rexxenos`, installed headers | attribution |
+| VIXL | [Linaro/vixl](https://github.com/Linaro/vixl) `ae5957c` and `d48909d`, the ARM64 load and store decoding in `exception_handler.h` and `exception_handler.cpp` | BSD-3-Clause | `docs/licenses/VIXL/LICENCE` | `rexbase`, installed headers | attribution |
+| NVIDIA FXAA | FXAA 3.11, `src/gpu/xenos/shaders/fxaa.hlsli` | BSD-3-Clause | `docs/licenses/fxaa/LICENSE` | Xenos graphics driver modules | attribution |
+| libp2p-stream | [libp2p/rust-libp2p](https://github.com/libp2p/rust-libp2p) 0.4.0-alpha, `src/rexnet/core/src/stream` | MIT | `docs/licenses/libp2p-stream/LICENSE` | RexNet when `REXGLUE_ENABLE_REXNET` is on | attribution |
 | GNU binutils | GNU binutils 2.24 with the VMX128 patch of [Xenia](https://github.com/xenia-project/xenia/tree/master/third_party/binutils), the `powerpc-none-elf` tools in `tools/binutils`, with the Cygwin 1.7.25 DLLs on Windows | GPL-3.0 | `tools/binutils/LICENSE` | build only, the PowerPC tests, not installed | GPL source |
 
 ## Files From Outside the Repository
@@ -69,7 +80,9 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 ## License Text Inside a Source File
 
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
-- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` includes the compiled shaders, and the text is in `docs/licenses/fxaa`.
+- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. The Direct3D 12 and the Vulkan driver both include the compiled shaders, and the text is in `docs/licenses/fxaa`.
+- `ucode.h`, `exception_handler.h`, `exception_handler.cpp` and `excrypt_sha2.c` hold the license texts of freedreno, VIXL and Brian Gladman. `docs/licenses` has the same texts for the install.
+- In ExCrypt, the MD5 of Brad Conte and the Rijndael reference code are public domain. The AES-NI rounds in `excrypt_aes.c` follow a [public gist of acapola](https://gist.github.com/acapola/d5b940da024080dfaf5f) that states no license. `fp61.hpp` (BSD-3-Clause, Chris Taylor) is in the submodule but not built, because `excrypt-overlay` replaces the only file that used it.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 
 ## The PowerPC Decoder
