@@ -231,6 +231,11 @@ typedef struct RexNetConfig {
    * Fixed game-plane UDP port; 0 = ephemeral.
    */
   uint16_t game_port;
+  /**
+   * Stay on this machine, for tests: 127.0.0.1 and ::1 only, without mDNS,
+   * UPnP, relays or bootstrap (both lists are ignored).
+   */
+  bool loopback_only;
 } RexNetConfig;
 
 /**

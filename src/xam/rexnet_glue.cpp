@@ -170,6 +170,7 @@ bool Start(XAMState& xam, RexNetSettings& settings) {
   net::RexNetOptions options;
   options.title_id = xam.GetTitleID();
   options.force_tunnel = settings.force_tunnel.Get();
+  options.loopback_only = settings.loopback_only.Get();
   options.listen_port = static_cast<u16>(settings.listen_port.Get());
   options.game_port = static_cast<u16>(settings.game_port.Get());
   options.idle_wait_ms = settings.idle_wait_ms.Get();
@@ -204,6 +205,11 @@ bool Start(XAMState& xam, RexNetSettings& settings) {
     options.relays = config->relays;
     options.bootstrap.insert(options.bootstrap.end(), config->bootstrap.begin(),
                              config->bootstrap.end());
+  }
+
+  if (config && options.loopback_only) {
+    // Discord would show the session to friends who cannot reach it.
+    config->discord_application_id.clear();
   }
 
   net::RexNet* rexnet = net::RexNet::InitializeShared(options);

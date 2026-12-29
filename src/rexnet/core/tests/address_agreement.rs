@@ -38,6 +38,7 @@ async fn spawn_node(dir: &std::path::Path) -> EngineHandles {
             game_port: 0,
             relays: Vec::new(),
             force_tunnel: false,
+            loopback_only: false,
         },
     )
     .await

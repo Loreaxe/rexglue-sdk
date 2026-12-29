@@ -415,6 +415,7 @@ These settings exist while the `rexxam` SDK module is connected, in an SDK built
 | `rexnet.bootstrap` | `string` | `"amino"` |  | First contacts of the peer search: `amino` for the public IPFS set, `none`, or multiaddrs separated by commas. |
 | `rexnet.syslink` | `bool` | `false` |  | Carry System Link over RexNet instead of the local network. |
 | `rexnet.force_tunnel` | `bool` | `false` | not saved, debug only | Skip the direct connection and send game traffic over the control connection. |
+| `rexnet.loopback_only` | `bool` | `false` | not saved, debug only | For tests: RexNet listens on and connects to 127.0.0.1 and ::1 only, without mDNS, UPnP, relays, bootstrap or Discord, and `net.open_ports` counts as `false`. Two copies on one machine meet through `rexnet.connect`. |
 | `rexnet.listen_port` | `u32` | `0` |  | Port of the control connection from 0 to 65535, 0 for any free one. |
 | `rexnet.game_port` | `u32` | `0` |  | UDP port of the game traffic from 0 to 65535, 0 for any free one. |
 | `rexnet.connect` | `string` | `""` |  | Players to connect to when the network starts, as `host:port` or multiaddrs separated by commas. |

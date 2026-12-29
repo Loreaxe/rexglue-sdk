@@ -28,6 +28,7 @@ pub mod friends;
 pub mod game_plane;
 pub mod identity;
 pub mod knock;
+pub mod loopback;
 pub mod publish;
 pub mod shard;
 pub mod stream;

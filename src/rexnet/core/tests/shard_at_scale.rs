@@ -52,6 +52,7 @@ impl Node {
             game_port: 0,
             relays: Vec::new(),
             force_tunnel: true,
+            loopback_only: false,
         };
         let handles = engine::spawn(Keypair::generate_ed25519(), config).await.expect("engine start");
         let mut node = Self {

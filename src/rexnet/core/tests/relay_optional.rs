@@ -50,6 +50,7 @@ async fn spawn_node(dir: &std::path::Path) -> EngineHandles {
             game_port: 0,
             relays: dead_relays(),
             force_tunnel: false,
+            loopback_only: false,
         },
     )
     .await

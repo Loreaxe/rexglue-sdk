@@ -39,6 +39,7 @@ impl Node {
             game_port: 0,
             relays: Vec::new(),
             force_tunnel: true,
+            loopback_only: false,
         };
         let handles = engine::spawn(key, config).await.expect("engine start");
         Self { handles, heard: HashSet::new() }

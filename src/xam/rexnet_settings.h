@@ -33,6 +33,11 @@ class RexNetSettings final : public SettingOwner {
               "Skip the direct connection and send game traffic over the control connection, to "
               "test the path of a player whose router allows nothing else",
               kNoSave, kDebugOnly);
+  REX_SETTING(
+      bool, loopback_only, false,
+      "Keep RexNet and the ports of the title on this machine, for tests: no mDNS, no UPnP, "
+      "no relays and no bootstrap. Two copies meet through rexnet.connect",
+      kNoSave, kDebugOnly);
   REX_SETTING(u32, listen_port, 0,
               "Port of the control connection, 0 for any free one. A fixed port keeps a port "
               "forward and an address given to a friend valid",

@@ -41,6 +41,7 @@ use libp2p::identity::Keypair;
 use libp2p::kad::store::MemoryStore;
 use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::swarm::{DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{
@@ -658,6 +659,10 @@ pub struct EngineConfig {
     /// fallback goes untested until it fails for a real player who cannot
     /// report why. This makes that path reproducible on any machine.
     pub force_tunnel: bool,
+    /// Stay on this machine, for tests: listen on and dial 127.0.0.1 and ::1
+    /// only, without mDNS, UPnP, AutoNAT, relays or the bootstrap list, which is
+    /// ignored. Two nodes here still meet through a stated address.
+    pub loopback_only: bool,
 }
 
 pub struct EngineHandles {
@@ -1090,13 +1095,15 @@ struct Behaviour {
     limits: connection_limits::Behaviour,
     identify: identify::Behaviour,
     kad: kad::Behaviour<MemoryStore>,
-    mdns: mdns::tokio::Behaviour,
-    autonat: autonat::Behaviour,
+    /// Like the other optional ones, absent in a node that stays on this
+    /// machine ([`EngineConfig::loopback_only`]).
+    mdns: Toggle<mdns::tokio::Behaviour>,
+    autonat: Toggle<autonat::Behaviour>,
     /// Automatic NAT port mapping (§9 torrent-model reachability). On a
     /// UPnP/IGD router this opens the listen port unattended, so a peer becomes
     /// directly dialable without hand-forwarding anything -- the "seed if you
     /// can" half of the mesh.
-    upnp: upnp::tokio::Behaviour,
+    upnp: Toggle<upnp::tokio::Behaviour>,
     relay_client: relay::client::Behaviour,
     /// Circuit-v2 relay *server* (§9 torrent model): every node offers to relay
     /// for other RexNet nodes (never the public DHT's peers; see
@@ -1105,8 +1112,8 @@ struct Behaviour {
     /// one can reach it to reserve, so relaying is self-selecting -- reachable
     /// peers seed, firewalled peers cannot, exactly like a torrent swarm.
     /// Reservation/data/time caps in `relay::Config` bound what we carry.
-    relay_server: relay::Behaviour,
-    dcutr: dcutr::Behaviour,
+    relay_server: Toggle<relay::Behaviour>,
+    dcutr: Toggle<dcutr::Behaviour>,
     echo: request_response::cbor::Behaviour<EchoPayload, EchoPayload>,
     punch: request_response::cbor::Behaviour<PunchOffer, PunchAnswer>,
     session: request_response::cbor::Behaviour<SessionQuery, Option<SessionDescMsg>>,
@@ -1160,128 +1167,168 @@ fn rexnet_relay_config(strangers: RelayStrangers) -> relay::Config {
     config
 }
 
+/// How long a connection nothing uses is kept.
+const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The behaviours of a node. With `loopback_only` those that speak to the local
+/// network, ask the router for ports or serve other nodes are not built at all.
+fn build_behaviour(
+    key: &Keypair,
+    relay_client: relay::client::Behaviour,
+    relay_gate: RelayStrangers,
+    loopback_only: bool,
+) -> Result<Behaviour, BoxError> {
+    let local_id = key.public().to_peer_id();
+    Ok(Behaviour {
+        limits: connection_limits::Behaviour::new(
+            connection_limits::ConnectionLimits::default()
+                .with_max_established_outgoing(Some(MAX_ESTABLISHED_OUTGOING))
+                .with_max_established_incoming(Some(MAX_ESTABLISHED_INCOMING))
+                // One connection per peer is all we ever need, and it
+                // stops a peer opening many in parallel.
+                .with_max_established_per_peer(Some(2)),
+        ),
+        identify: identify::Behaviour::new(
+            identify::Config::new("rexnet/0.1.0".into(), key.public())
+                .with_agent_version(format!("rexnet-core/{}", env!("CARGO_PKG_VERSION"))),
+        ),
+        // Amino-compatible protocol id so public-DHT FindPeer works
+        // (spec §4). Client mode: we don't serve records for the
+        // public DHT (server-mode etiquette is an open question, §16).
+        kad: kad::Behaviour::with_config(
+            local_id,
+            MemoryStore::new(local_id),
+            kad::Config::new(kad::PROTOCOL_NAME),
+        ),
+        mdns: (!loopback_only)
+            .then(|| mdns::tokio::Behaviour::new(mdns::Config::default(), local_id))
+            .transpose()?
+            .into(),
+        autonat: (!loopback_only)
+            .then(|| autonat::Behaviour::new(local_id, autonat::Config::default()))
+            .into(),
+        upnp: (!loopback_only).then(upnp::tokio::Behaviour::default).into(),
+        relay_client,
+        relay_server: (!loopback_only)
+            .then(|| relay::Behaviour::new(local_id, rexnet_relay_config(relay_gate)))
+            .into(),
+        dcutr: (!loopback_only).then(|| dcutr::Behaviour::new(local_id)).into(),
+        echo: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::ECHO),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        punch: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::PUNCH),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        session: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::SESSION),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        presence: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::PRESENCE),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        friend: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::FRIEND),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default()
+                .with_request_timeout(FRIEND_REQUEST_TIMEOUT),
+        ),
+        invite: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::INVITE),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        shard: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::SHARD),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        peers: request_response::cbor::Behaviour::new(
+            [(
+                StreamProtocol::new(crate::protocol::PEERS),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default(),
+        ),
+        stream: crate::stream::Behaviour::new(),
+        gossipsub: gossipsub::Behaviour::new(
+            gossipsub::MessageAuthenticity::Signed(key.clone()),
+            gossipsub::Config::default(),
+        )
+        .map_err(|err| err.to_string())?,
+    })
+}
+
 /// Build the swarm and spawn the engine task onto the current tokio runtime.
 /// Must be called from within a runtime context (the FFI wraps this in
 /// `Runtime::block_on`).
-pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandles, BoxError> {
+pub async fn spawn(keypair: Keypair, mut config: EngineConfig) -> Result<EngineHandles, BoxError> {
+    if config.loopback_only {
+        config.bootstrap.clear();
+        config.relays.clear();
+        tracing::warn!(
+            "loopback only: RexNet stays on this machine (127.0.0.1 and ::1, no mDNS, no UPnP, \
+             no relays, no bootstrap)"
+        );
+    }
     let peer_id = keypair.public().to_peer_id();
     let record_key = keypair.clone();
     let relay_strangers = RelayStrangers::default();
     let relay_gate = relay_strangers.clone();
 
-    let builder = libp2p::SwarmBuilder::with_existing_identity(keypair)
-        .with_tokio()
-        .with_tcp(
-            libp2p::tcp::Config::default().nodelay(true),
-            libp2p::noise::Config::new,
-            libp2p::yamux::Config::default,
-        )?
-        .with_quic();
-    // Android has no /etc/resolv.conf, so the system DNS configuration with_dns() reads fails
-    // and the whole engine with it. DNS resolves bootstrap multiaddrs and manual dials by host
-    // name; LAN play needs none.
-    #[cfg(not(target_os = "android"))]
-    let builder = builder.with_dns()?;
-    #[cfg(target_os = "android")]
-    let builder = builder.with_dns_config(libp2p::dns::ResolverConfig::default(), libp2p::dns::ResolverOpts::default());
-    let mut swarm = builder
-        .with_relay_client(libp2p::noise::Config::new, libp2p::yamux::Config::default)?
-        .with_behaviour(|key, relay_client| {
-            let local_id = key.public().to_peer_id();
-            Ok(Behaviour {
-                limits: connection_limits::Behaviour::new(
-                    connection_limits::ConnectionLimits::default()
-                        .with_max_established_outgoing(Some(MAX_ESTABLISHED_OUTGOING))
-                        .with_max_established_incoming(Some(MAX_ESTABLISHED_INCOMING))
-                        // One connection per peer is all we ever need, and it
-                        // stops a peer opening many in parallel.
-                        .with_max_established_per_peer(Some(2)),
-                ),
-                identify: identify::Behaviour::new(
-                    identify::Config::new("rexnet/0.1.0".into(), key.public())
-                        .with_agent_version(format!("rexnet-core/{}", env!("CARGO_PKG_VERSION"))),
-                ),
-                // Amino-compatible protocol id so public-DHT FindPeer works
-                // (spec §4). Client mode: we don't serve records for the
-                // public DHT (server-mode etiquette is an open question, §16).
-                kad: kad::Behaviour::with_config(
-                    local_id,
-                    MemoryStore::new(local_id),
-                    kad::Config::new(kad::PROTOCOL_NAME),
-                ),
-                mdns: mdns::tokio::Behaviour::new(mdns::Config::default(), local_id)?,
-                autonat: autonat::Behaviour::new(local_id, autonat::Config::default()),
-                upnp: upnp::tokio::Behaviour::default(),
-                relay_client,
-                relay_server: relay::Behaviour::new(local_id, rexnet_relay_config(relay_gate)),
-                dcutr: dcutr::Behaviour::new(local_id),
-                echo: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::ECHO),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                punch: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::PUNCH),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                session: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::SESSION),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                presence: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::PRESENCE),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                friend: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::FRIEND),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default()
-                        .with_request_timeout(FRIEND_REQUEST_TIMEOUT),
-                ),
-                invite: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::INVITE),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                shard: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::SHARD),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                peers: request_response::cbor::Behaviour::new(
-                    [(
-                        StreamProtocol::new(crate::protocol::PEERS),
-                        ProtocolSupport::Full,
-                    )],
-                    request_response::Config::default(),
-                ),
-                stream: crate::stream::Behaviour::new(),
-                gossipsub: gossipsub::Behaviour::new(
-                    gossipsub::MessageAuthenticity::Signed(key.clone()),
-                    gossipsub::Config::default(),
-                )
-                .map_err(|err| err.to_string())?,
-            })
-        })?
-        .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
-        .build();
+    let mut swarm = if config.loopback_only {
+        // Without DNS: a name would be asked of a server before the address it
+        // stands for is known.
+        let transport = crate::loopback::transport(&keypair)?;
+        libp2p::SwarmBuilder::with_existing_identity(keypair)
+            .with_tokio()
+            .with_other_transport(|_| transport)?
+            .with_relay_client(libp2p::noise::Config::new, libp2p::yamux::Config::default)?
+            .with_behaviour(|key, relay_client| build_behaviour(key, relay_client, relay_gate, true))?
+            .with_swarm_config(|c| c.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
+            .build()
+    } else {
+        let builder = libp2p::SwarmBuilder::with_existing_identity(keypair)
+            .with_tokio()
+            .with_tcp(
+                libp2p::tcp::Config::default().nodelay(true),
+                libp2p::noise::Config::new,
+                libp2p::yamux::Config::default,
+            )?
+            .with_quic();
+        // Android has no /etc/resolv.conf, so the system DNS configuration with_dns() reads fails
+        // and the whole engine with it. DNS resolves bootstrap multiaddrs and manual dials by host
+        // name; LAN play needs none.
+        #[cfg(not(target_os = "android"))]
+        let builder = builder.with_dns()?;
+        #[cfg(target_os = "android")]
+        let builder = builder.with_dns_config(libp2p::dns::ResolverConfig::default(), libp2p::dns::ResolverOpts::default());
+        builder
+            .with_relay_client(libp2p::noise::Config::new, libp2p::yamux::Config::default)?
+            .with_behaviour(|key, relay_client| build_behaviour(key, relay_client, relay_gate, false))?
+            .with_swarm_config(|c| c.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
+            .build()
+    };
 
     // On the public Amino DHT we stay in client mode (server-mode etiquette
     // is an open question, §16). With no public bootstrap — LAN or private
@@ -1294,10 +1341,12 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
     swarm.behaviour_mut().kad.set_mode(Some(kad_mode));
 
     let port = config.listen_port;
+    let (any_v4, any_v6) =
+        if config.loopback_only { ("127.0.0.1", "::1") } else { ("0.0.0.0", "::") };
     for addr in [
-        format!("/ip4/0.0.0.0/udp/{port}/quic-v1"),
-        format!("/ip6/::/udp/{port}/quic-v1"),
-        "/ip4/0.0.0.0/tcp/0".to_string(),
+        format!("/ip4/{any_v4}/udp/{port}/quic-v1"),
+        format!("/ip6/{any_v6}/udp/{port}/quic-v1"),
+        format!("/ip4/{any_v4}/tcp/0"),
     ] {
         let addr: Multiaddr = addr.parse()?;
         if let Err(err) = swarm.listen_on(addr.clone()) {
@@ -1356,9 +1405,9 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
     // forwards inbound packets so the main loop can select! without
     // borrowing the socket.
     let game_socket =
-        Arc::new(UdpSocket::bind(("0.0.0.0", config.game_port)).await?);
+        Arc::new(UdpSocket::bind((any_v4, config.game_port)).await?);
     tracing::info!(game_port = game_socket.local_addr()?.port(), "game socket bound");
-    if !config.force_tunnel {
+    if !config.force_tunnel && !config.loopback_only {
         tokio::spawn(map_game_port(game_socket.local_addr()?.port()));
     }
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
@@ -1494,6 +1543,7 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             next_stream_id,
             stream_tx,
             force_tunnel: config.force_tunnel,
+            loopback_only: config.loopback_only,
             tunneled_peers: HashSet::new(),
             peer_rtt_ms: HashMap::new(),
             tunnel_control,
@@ -1719,6 +1769,8 @@ struct Engine {
     stream_tx: mpsc::UnboundedSender<StreamEvent>,
     /// Punching disabled; everything takes the degraded path (§14).
     force_tunnel: bool,
+    /// See [`EngineConfig::loopback_only`].
+    loopback_only: bool,
     /// Peers whose punch failed and whose traffic now rides the control
     /// connection (§14). Cleared if a later punch (or DCUtR upgrade) succeeds.
     tunneled_peers: HashSet<PeerId>,
@@ -3716,6 +3768,9 @@ impl Engine {
         protocols: &[StreamProtocol],
         listen_addrs: &[Multiaddr],
     ) {
+        if self.loopback_only {
+            return;
+        }
         let player = self.rexnet_peers.contains(&peer_id);
         if self.relay_places(player) == 0 || self.auto_relays.contains(&peer_id) {
             return;
@@ -3971,7 +4026,10 @@ impl Engine {
         ips.into_iter().map(|ip| SocketAddr::new(ip, game_port)).collect()
     }
 
-    fn spawn_probes(&self, nonce: [u8; 16], candidates: Vec<SocketAddr>) {
+    fn spawn_probes(&self, nonce: [u8; 16], mut candidates: Vec<SocketAddr>) {
+        if self.loopback_only {
+            candidates.retain(|addr| addr.ip().is_loopback());
+        }
         let socket = self.game_socket.clone();
         tokio::spawn(async move {
             for _ in 0..PROBE_ROUNDS {
@@ -5638,5 +5696,23 @@ mod circuit_address_tests {
     fn a_direct_address_is_still_ours() {
         let direct: Multiaddr = "/ip4/203.0.113.9/udp/4001/quic-v1".parse().unwrap();
         assert_eq!(dialable_endpoint(&direct).as_deref(), Some("203.0.113.9:4001"));
+    }
+}
+
+#[cfg(test)]
+mod loopback_only_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_that_looks_outside_is_built() {
+        let key = Keypair::generate_ed25519();
+        let (_transport, relay_client) = relay::client::new(key.public().to_peer_id());
+        let behaviour =
+            build_behaviour(&key, relay_client, RelayStrangers::default(), true).unwrap();
+        assert!(!behaviour.mdns.is_enabled(), "mDNS asks the local network");
+        assert!(!behaviour.upnp.is_enabled(), "UPnP asks the router");
+        assert!(!behaviour.autonat.is_enabled(), "AutoNAT asks peers to dial us");
+        assert!(!behaviour.relay_server.is_enabled(), "a relay serves others");
+        assert!(!behaviour.dcutr.is_enabled(), "nobody is behind a relay here");
     }
 }

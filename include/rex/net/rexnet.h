@@ -61,6 +61,9 @@ struct RexNetOptions {
   uint16_t listen_port = 0;
   /// Fixed game-plane UDP port; 0 = ephemeral.
   uint16_t game_port = 0;
+  /// Stay on this machine, for tests: 127.0.0.1 and ::1 only, without mDNS,
+  /// UPnP, relays or bootstrap (both lists are ignored).
+  bool loopback_only = false;
   /// How long the core's event threads may sleep while nothing happens, in
   /// milliseconds; 0 = the core's own default.
   uint32_t idle_wait_ms = 0;

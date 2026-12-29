@@ -38,6 +38,7 @@ async fn spawn_node(dir: &std::path::Path, title_id: u32, force_tunnel: bool) ->
             game_port: 0,
             relays: Vec::new(),
             force_tunnel,
+            loopback_only: false,
         },
     )
     .await

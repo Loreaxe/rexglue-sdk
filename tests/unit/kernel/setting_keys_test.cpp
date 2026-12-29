@@ -117,6 +117,7 @@ constexpr Expected kSettings[] = {
     {"rexnet.bootstrap", "amino"},
     {"rexnet.syslink", "false"},
     {"rexnet.force_tunnel", "false"},
+    {"rexnet.loopback_only", "false"},
     {"rexnet.listen_port", "0"},
     {"rexnet.game_port", "0"},
     {"rexnet.connect", ""},

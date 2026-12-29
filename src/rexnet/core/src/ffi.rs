@@ -157,6 +157,9 @@ pub struct RexNetConfig {
     pub listen_port: u16,
     /// Fixed game-plane UDP port; 0 = ephemeral.
     pub game_port: u16,
+    /// Stay on this machine, for tests: 127.0.0.1 and ::1 only, without mDNS,
+    /// UPnP, relays or bootstrap (both lists are ignored).
+    pub loopback_only: bool,
 }
 
 /// Multihash-encoded PeerId, length-prefixed (ed25519 identity hashes fit
@@ -600,6 +603,7 @@ pub unsafe extern "C" fn rexnet_init(cfg: *const RexNetConfig) -> *mut RexNetHan
                 game_port: cfg.game_port,
                 relays,
                 force_tunnel: cfg.force_tunnel,
+                loopback_only: cfg.loopback_only,
             },
         )) {
             Ok(handles) => handles,

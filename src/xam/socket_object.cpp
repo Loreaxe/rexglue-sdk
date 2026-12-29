@@ -285,6 +285,12 @@ bool WaitConnected(const SocketObject& sock) {
 
 /** Reports whether other machines may reach the ports the title opens. */
 bool ArePortsOpen() {
+#if REXGLUE_ENABLE_REXNET
+  // A test that keeps RexNet on this machine means the sockets of the title too.
+  if (RexNetSettings* rexnet = GetRexNetSettings(); rexnet && rexnet->loopback_only.Get()) {
+    return false;
+  }
+#endif
   const Setting<bool>* open = GetXAMSettings().open_ports;
   return open && open->Get();
 }

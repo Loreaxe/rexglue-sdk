@@ -71,12 +71,13 @@ std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
   cfg.relays = relays.empty() ? nullptr : relays.data();
   cfg.relays_len = static_cast<uint32_t>(relays.size());
   cfg.use_default_bootstrap = options.use_default_bootstrap;
-  if (!relays.empty()) {
+  if (!relays.empty() && !options.loopback_only) {
     REXNET_INFO("{} relay(s) configured (§9: accelerant, not a dependency)", relays.size());
   }
   cfg.force_tunnel = options.force_tunnel;
   cfg.listen_port = options.listen_port;
   cfg.game_port = options.game_port;
+  cfg.loopback_only = options.loopback_only;
   if (options.force_tunnel) {
     REXNET_WARN(
         "force_tunnel: hole punching disabled; all game traffic "

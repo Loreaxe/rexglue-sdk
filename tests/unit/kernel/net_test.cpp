@@ -629,6 +629,23 @@ REX_TEST_CASE("net: net.open_ports opens the ports of the title, and closing it 
   });
 }
 
+#if REXGLUE_ENABLE_REXNET
+REX_TEST_CASE("net: rexnet.loopback_only keeps the ports of the title closed",
+              "[kernel][net][ports]") {
+  KernelFixture fixture;
+  REQUIRE(REX_SETTINGS().SetText("net.open_ports", "true"));
+  REQUIRE(REX_SETTINGS().SetText("rexnet.loopback_only", "true"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(c.XAM("NetDll_bind", {0, datagram, AnyAddress(c), 16}) == 0);
+    CHECK(HostAddressOf(c, datagram) == kLoopback);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+#endif
+
 REX_TEST_CASE("net: the title reaches no other machine while its ports are closed",
               "[kernel][net][ports]") {
   // An address for documentation, which no network routes. Nothing leaves the machine even if the
