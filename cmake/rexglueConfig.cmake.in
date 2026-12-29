@@ -9,6 +9,8 @@ set(REXGLUE_CXX_COMPILER_VERSION "@CMAKE_CXX_COMPILER_VERSION@")
 set(REXGLUE_STDLIB "@REXGLUE_STDLIB@")
 set(REXGLUE_LIBSTDCXX_RELEASE "@REXGLUE_LIBSTDCXX_RELEASE@")
 
+# macOS only: whether the package holds the Vulkan loader and MoltenVK.
+set(REXGLUE_MACOS_VULKAN_RUNTIME "@REXGLUE_MACOS_VULKAN_RUNTIME@")
 set(REXGLUE_MOLTENVK_ICD
     "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_DATADIR@/vulkan/icd.d/MoltenVK_icd.json"
 )
@@ -61,7 +63,7 @@ foreach (_rexglue_module_file IN LISTS _rexglue_module_files)
   include("${_rexglue_module_file}")
 endforeach ()
 
-if (APPLE)
+if (APPLE AND REXGLUE_MACOS_VULKAN_RUNTIME)
   if (NOT TARGET rex::vulkan-loader)
     add_library(rex::vulkan-loader SHARED IMPORTED)
     set_target_properties(

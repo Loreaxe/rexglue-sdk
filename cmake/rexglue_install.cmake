@@ -342,7 +342,7 @@ if (REXGLUE_GPU_D3D12)
   install(FILES docs/licenses/dxbc/LICENSE DESTINATION ${_licenses}/dxbc)
   install(FILES docs/licenses/dxc/LICENSE.TXT DESTINATION ${_licenses}/dxc)
 endif ()
-if (APPLE)
+if (APPLE AND REXGLUE_MACOS_VULKAN_RUNTIME)
   install(
     DIRECTORY docs/licenses/Vulkan-Loader/
     DESTINATION ${_licenses}/Vulkan-Loader
@@ -355,7 +355,7 @@ if (APPLE)
   )
 endif ()
 
-if (APPLE)
+if (APPLE AND REXGLUE_MACOS_VULKAN_RUNTIME)
   get_target_property(_vulkan_loader_path Vulkan::Vulkan IMPORTED_LOCATION)
   get_filename_component(_vulkan_loader_path "${_vulkan_loader_path}" REALPATH)
   install(

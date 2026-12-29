@@ -54,6 +54,12 @@ option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry an
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)
 option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)
 
+if (APPLE)
+  option(REXGLUE_MACOS_VULKAN_RUNTIME
+         "Ship the Vulkan loader and MoltenVK of the Vulkan SDK with the macOS libraries" ON
+  )
+endif ()
+
 # Is 1 in the configurations that hold Tracy and the perf counters.
 if (REXGLUE_PROFILE_RELEASE)
   set(REXGLUE_PROFILED_CONFIG 1)

@@ -401,6 +401,7 @@ These options apply when you build the SDK itself.
 | `REXGLUE_PROFILE_RELEASE` | `OFF` | Keeps Tracy, `REXGLUE_ENABLE_PROFILING` and the perf counters in the Release configuration too. |
 | `REX_PHYSICAL_OFFSET_IN_CODE` | `ON` on Linux and Android aarch64 | Linux and Android aarch64 only. Selects how guest addresses at or above `0xE0000000` are translated. `ON` runs with every host page size, `OFF` with 4 KiB pages only. See [Address Translation](../runtime/memory.md#address-translation). |
 | `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Builds the perf counter registry and its UI overlay in every configuration except Release. |
+| `REXGLUE_MACOS_VULKAN_RUNTIME` | `ON` | macOS only. Takes the Vulkan loader and MoltenVK from the Vulkan SDK and copies them into the install and next to each host. With `OFF` the build does not need the Vulkan SDK, and the Vulkan driver starts only when the host or the system has a loader. |
 | `REXGLUE_GCC_INSTALL_DIR` | empty | Linux only. Adds `--gcc-install-dir=<dir>` to `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS` before `project()`. Clang then compiles and links against that GCC install and its libstdc++, such as `/usr/lib/gcc/x86_64-linux-gnu/13`. The release CI sets it to GCC 13. Subprojects and the link line get the flag too. |
 | `REXGLUE_VERIFY_HEADERS` | `OFF` | Creates the targets that compile each public header alone. clang-tidy checks the public headers only through these targets. |
 

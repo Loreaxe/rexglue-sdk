@@ -513,7 +513,7 @@ function (_rexglue_stage_runtime_files target_name)
     _rexglue_stage_sdl(stage_commands ${target_name})
   endif ()
 
-  if (APPLE)
+  if (APPLE AND REXGLUE_MACOS_VULKAN_RUNTIME)
     _rexglue_stage_macos_vulkan_runtime(stage_commands ${target_name})
   endif ()
 
