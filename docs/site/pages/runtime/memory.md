@@ -110,6 +110,11 @@ The runtime installs an access violation handler for faults inside the guest map
 
 Any other fault is unhandled, and the crash text gives the guest address. For a write to a page of a physical view that is neither watched nor writable, it also gives the physical address and the protection of the page in the view and in the `physical` heap.
 
+`rex/kernel/guest_fault.h` has two calls for host code:
+
+- `SetUnhandledGuestFaultObserver` sets a function that gets the guest address and the exception of each unhandled fault in the guest address space, before the crash reporter runs. A host uses it to record the fault in its own crash report.
+- `GuestReadProbe` marks the reads of the thread as probes while it exists. Host code that guards a read of guest memory itself, for example with `__try`, creates one so that a failed read is not reported as a fault of the game.
+
 ## Checked Access
 
 Host code reads and writes guest memory through `GuestMemory` from `rex/kernel/guest_memory.h`. `TitleRuntime::GetGuestMemory` returns it as a reference. `REX_GUEST_MEMORY()` from `rex/kernel/title_runtime.h` returns it as a pointer, which is null when no game is loaded. Unlike an access through a raw pointer, each call checks the range first. When a page of the range lacks the needed access or the range is outside a heap, the call returns a `kMemory` error and changes nothing.

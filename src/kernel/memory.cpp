@@ -32,6 +32,7 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/heap.h>
 #include <rex/kernel/guest_allocator.h>
+#include <rex/kernel/guest_fault.h>
 #include <rex/ppc/mmio.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include "kernel/kernel_pool.h"
@@ -42,6 +43,7 @@
 
 #include <rex/kernel/types/status.h>
 #include <rex/utility.h>
+#include "kernel/guest_fault_handler.h"
 #include "kernel/physical_heap_observer.h"
 #include "kernel/settings_access.h"
 
@@ -73,6 +75,10 @@ struct GuestFault {
 };
 
 thread_local std::optional<GuestFault> t_guest_fault;
+thread_local u32 t_read_probe_depth = 0;
+thread_local bool t_in_fault_observer = false;
+
+std::atomic<UnhandledGuestFaultObserver> g_unhandled_fault_observer{nullptr};
 
 std::atomic<PhysicalHeapObserver> g_physical_heap_observer{nullptr};
 
@@ -195,30 +201,20 @@ u32 DescribeCrashAddress(u64 host_address, std::span<char> out) {
   return static_cast<u32>(cursor - out.data());
 }
 
-bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
-  if (ex->GetCode() != rex::platform::Exception::Code::kAccessViolation) {
-    return false;
+void NotifyUnhandledGuestFault(const GuestAddressSpace& memory, const void* host_address,
+                               bool is_write, const rex::platform::Exception& exception) {
+  const auto observer = g_unhandled_fault_observer.load(std::memory_order_acquire);
+  if (!observer || t_in_fault_observer) {
+    return;
   }
-  const auto operation = ex->GetAccessViolationOperation();
-  if (operation != rex::platform::Exception::AccessViolationOperation::kRead &&
-      operation != rex::platform::Exception::AccessViolationOperation::kWrite) {
-    return false;
+  const auto host = reinterpret_cast<uintptr_t>(host_address);
+  const auto base = reinterpret_cast<uintptr_t>(memory.GetVirtualMembase());
+  if (host < base || host - base >= u64{1} << 32) {
+    return;
   }
-  auto* memory = static_cast<GuestAddressSpace*>(data);
-  const bool is_write = operation == rex::platform::Exception::AccessViolationOperation::kWrite;
-  auto* host_address = std::bit_cast<void*>(static_cast<uintptr_t>(ex->GetFaultAddress()));
-  switch (memory->HandleAccessViolation(host_address, is_write)) {
-    case AccessViolationResult::kResumed:
-      return true;
-    case AccessViolationResult::kMMIOMiss:
-      t_guest_fault = GuestFault{.type = GuestFaultType::kMMIO,
-                                 .address = memory->HostToGuestVirtual(host_address),
-                                 .is_write = is_write};
-      return false;
-    case AccessViolationResult::kUnhandled:
-      return false;
-  }
-  return false;
+  t_in_fault_observer = true;
+  observer(memory.HostToGuestVirtual(host_address), is_write, exception);
+  t_in_fault_observer = false;
 }
 
 PageEntry LoadPageEntry(PageEntry& slot) {
@@ -232,6 +228,46 @@ void StorePageEntry(PageEntry& slot, PageEntry entry) {
 }
 
 }  // namespace
+
+GuestReadProbe::GuestReadProbe() {
+  ++t_read_probe_depth;
+}
+
+GuestReadProbe::~GuestReadProbe() {
+  --t_read_probe_depth;
+}
+
+void SetUnhandledGuestFaultObserver(UnhandledGuestFaultObserver observer) {
+  g_unhandled_fault_observer.store(observer, std::memory_order_release);
+}
+
+bool OnGuestAccessViolation(rex::platform::Exception* exception, void* address_space) {
+  if (exception->GetCode() != rex::platform::Exception::Code::kAccessViolation) {
+    return false;
+  }
+  const auto operation = exception->GetAccessViolationOperation();
+  if (operation != rex::platform::Exception::AccessViolationOperation::kRead &&
+      operation != rex::platform::Exception::AccessViolationOperation::kWrite) {
+    return false;
+  }
+  auto* memory = static_cast<GuestAddressSpace*>(address_space);
+  const bool is_write = operation == rex::platform::Exception::AccessViolationOperation::kWrite;
+  auto* host_address = std::bit_cast<void*>(static_cast<uintptr_t>(exception->GetFaultAddress()));
+  const AccessViolationResult result = memory->HandleAccessViolation(host_address, is_write);
+  if (result == AccessViolationResult::kResumed) {
+    return true;
+  }
+  if (!is_write && t_read_probe_depth != 0) {
+    return false;
+  }
+  if (result == AccessViolationResult::kMMIOMiss) {
+    t_guest_fault = GuestFault{.type = GuestFaultType::kMMIO,
+                               .address = memory->HostToGuestVirtual(host_address),
+                               .is_write = is_write};
+  }
+  NotifyUnhandledGuestFault(*memory, host_address, is_write, *exception);
+  return false;
+}
 
 GuestAddressSpace::GuestAddressSpace() : pool_(std::make_unique<KernelPool>(*this)) {
   system_page_size_ = static_cast<u32>(rex::memory::GetPageSize());
@@ -250,7 +286,7 @@ GuestAddressSpace::~GuestAddressSpace() {
                 g_recovered_protect_address.load(std::memory_order_relaxed));
   }
 
-  rex::platform::ExceptionHandler::Uninstall(OnAccessViolation, this);
+  rex::platform::ExceptionHandler::Uninstall(OnGuestAccessViolation, this);
 
   physical_memory_invalidation_callbacks_.clear();
 
@@ -382,7 +418,7 @@ bool GuestAddressSpace::Initialize() {
     REX_ASSERT_ALWAYS();
     return false;
   }
-  rex::platform::ExceptionHandler::Install(OnAccessViolation, this);
+  rex::platform::ExceptionHandler::Install(OnGuestAccessViolation, this);
 
   u32 reserved_physical_address;
   heaps_.va0000000.Alloc(0x340000, kPageSize64KiB, kernel::kMemoryAllocationReserve,
@@ -650,8 +686,13 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
   }
   std::unique_lock lock(watch_mutex_);
   u32 virtual_address = HostToGuestVirtual(host_address);
+  // No callback claims a read, so a probe needs no more than the check for stale protection.
+  const bool is_probe = !is_write && t_read_probe_depth != 0;
   BaseHeap* heap = LookupHeap(virtual_address);
   if (!heap) {
+    if (is_probe) {
+      return false;
+    }
     t_guest_fault = GuestFault{
         .type = GuestFaultType::kUnhandled, .address = virtual_address, .is_write = is_write};
     return false;
@@ -662,6 +703,9 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
     g_recovered_protect_count.fetch_add(1, std::memory_order_relaxed);
     g_recovered_protect_address.store(virtual_address, std::memory_order_relaxed);
     return true;
+  }
+  if (is_probe) {
+    return false;
   }
 
   if (heap->GetHeapType() != kernel::HeapType::kGuestPhysical) {

@@ -18,9 +18,11 @@
 #include <rex/platform/exception_handler.h>
 #include <rex/memory/virtual_memory.h>
 #include <rex/platform.h>
+#include <rex/kernel/guest_fault.h>
 #include <rex/kernel/heap.h>
 #include <rex/utility.h>
 
+#include "kernel/guest_fault_handler.h"
 #include "test_memory.h"
 
 using rex::kernel::AccessViolationResult;
@@ -164,6 +166,110 @@ REX_TEST_CASE("A physical alias allocated read only leaves the raw physical view
     *raw = 0x3C;
     CHECK(heap->Release(address));
   }
+}
+
+namespace {
+
+struct ObservedFault {
+  int count = 0;
+  rex::u32 address = 0;
+  bool is_write = false;
+  void* native_info = nullptr;
+};
+
+ObservedFault g_observed;
+
+void ObserveFault(rex::u32 guest_address, bool is_write,
+                  const rex::platform::Exception& exception) {
+  ++g_observed.count;
+  g_observed.address = guest_address;
+  g_observed.is_write = is_write;
+  g_observed.native_info = exception.GetNativeInfo();
+}
+
+bool RaiseFault(rex::kernel::GuestAddressSpace& memory, void* host_address, bool is_write,
+                void* native_info = nullptr) {
+  using Operation = rex::platform::Exception::AccessViolationOperation;
+  rex::platform::HostThreadContext context{};
+  rex::platform::Exception exception;
+  exception.InitializeAccessViolation(&context, reinterpret_cast<uintptr_t>(host_address),
+                                      is_write ? Operation::kWrite : Operation::kRead);
+  exception.SetNativeInfo(native_info);
+  return rex::kernel::OnGuestAccessViolation(&exception, &memory);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The fault observer gets each unhandled fault in guest memory", "[kernel][mmio]") {
+  auto& memory = rex::test::GetTestMemory();
+  g_observed = {};
+  rex::kernel::SetUnhandledGuestFaultObserver(ObserveFault);
+  const rex::ScopeGuard cleanup([] { rex::kernel::SetUnhandledGuestFaultObserver(nullptr); });
+
+  int native = 0;
+  CHECK_FALSE(RaiseFault(memory, memory.TranslateVirtual(0x30001234), true, &native));
+  CHECK(g_observed.count == 1);
+  CHECK(g_observed.address == 0x30001234);
+  CHECK(g_observed.is_write);
+  CHECK(g_observed.native_info == &native);
+
+  CHECK_FALSE(RaiseFault(memory, memory.TranslateVirtual(0x7FC80010), false));
+  CHECK(g_observed.count == 2);
+  CHECK(g_observed.address == 0x7FC80010);
+  CHECK_FALSE(g_observed.is_write);
+
+  int local = 0;
+  CHECK_FALSE(RaiseFault(memory, &local, true));
+  CHECK(g_observed.count == 2);
+
+  rex::kernel::SetUnhandledGuestFaultObserver(nullptr);
+  CHECK_FALSE(RaiseFault(memory, memory.TranslateVirtual(0x30001234), true));
+  CHECK(g_observed.count == 2);
+}
+
+REX_TEST_CASE("The fault observer does not get a read inside a probe", "[kernel][mmio]") {
+  auto& memory = rex::test::GetTestMemory();
+  g_observed = {};
+  rex::kernel::SetUnhandledGuestFaultObserver(ObserveFault);
+  const rex::ScopeGuard cleanup([] { rex::kernel::SetUnhandledGuestFaultObserver(nullptr); });
+  rex::u8* const unmapped = memory.TranslateVirtual(0x30001234);
+  // A no access page of a physical view, where a read has no callback either.
+  auto* physical_heap = memory.LookupHeapByType(true, 0x1000);
+  rex::u32 physical = 0;
+  REQUIRE(physical_heap->Alloc(
+      0x1000, 0x1000, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+      rex::kernel::kMemoryProtectNoAccess, false, &physical));
+  {
+    const rex::kernel::GuestReadProbe probe;
+    {
+      const rex::kernel::GuestReadProbe nested;
+      CHECK_FALSE(RaiseFault(memory, unmapped, false));
+    }
+    CHECK_FALSE(RaiseFault(memory, unmapped, false));
+    CHECK_FALSE(RaiseFault(memory, memory.TranslateVirtual(physical), false));
+    CHECK_FALSE(RaiseFault(memory, memory.TranslateVirtual(0x7FC80010), false));
+    CHECK(g_observed.count == 0);
+    CHECK_FALSE(RaiseFault(memory, unmapped, true));
+    CHECK(g_observed.count == 1);
+  }
+  CHECK_FALSE(RaiseFault(memory, unmapped, false));
+  CHECK(g_observed.count == 2);
+  CHECK(physical_heap->Release(physical));
+}
+
+REX_TEST_CASE("A read inside a probe still repairs stale host protection", "[kernel][mmio]") {
+  auto& memory = rex::test::GetTestMemory();
+  const auto page_size = static_cast<rex::u32>(rex::memory::GetPageSize());
+  const rex::u32 address = memory.SystemHeapAlloc(page_size, page_size);
+  REQUIRE(address != 0);
+  rex::u8* const host = memory.TranslateVirtual(address);
+  REQUIRE(rex::memory::Protect(host, page_size, rex::memory::PageAccess::kNoAccess, nullptr));
+  {
+    const rex::kernel::GuestReadProbe probe;
+    CHECK(RaiseFault(memory, host, false));
+  }
+  CHECK(HostAccess(host) == rex::memory::PageAccess::kReadWrite);
+  memory.SystemHeapFree(address);
 }
 
 #if REX_PLATFORM_WIN32
