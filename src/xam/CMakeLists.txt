@@ -80,16 +80,16 @@ foreach (xam_target rexxam-objects rexxam)
 
   if (REXGLUE_ENABLE_TRACY)
     target_link_libraries(
-      ${xam_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:$<TARGET_NAME:TracyClient>>
+      ${xam_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:$<TARGET_NAME:TracyClient>>
     )
     target_compile_definitions(
-      ${xam_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PROFILING>
+      ${xam_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PROFILING>
     )
   endif ()
 
   if (REXGLUE_ENABLE_PERF_COUNTERS)
     target_compile_definitions(
-      ${xam_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>
+      ${xam_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PERF_COUNTERS>
     )
   endif ()
 

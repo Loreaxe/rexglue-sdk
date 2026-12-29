@@ -205,8 +205,8 @@ else ()
 endif ()
 
 if (REXGLUE_ENABLE_TRACY)
-  target_link_libraries(rexbase PUBLIC $<$<NOT:$<CONFIG:Release>>:$<TARGET_NAME:TracyClient>>)
-  target_compile_definitions(rexbase PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PROFILING>)
+  target_link_libraries(rexbase PUBLIC $<${REXGLUE_PROFILED_CONFIG}:$<TARGET_NAME:TracyClient>>)
+  target_compile_definitions(rexbase PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PROFILING>)
 endif ()
 
 target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CHECKS>)
@@ -214,6 +214,6 @@ target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CH
 if (REXGLUE_ENABLE_PERF_COUNTERS)
   target_sources(rexbase PRIVATE perf/counter.cpp)
   target_compile_definitions(
-    rexbase PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>
+    rexbase PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PERF_COUNTERS>
   )
 endif ()

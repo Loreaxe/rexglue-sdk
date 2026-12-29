@@ -4,7 +4,7 @@
 
 ## What You Need
 
-- A Debug or RelWithDebInfo build of the program and the SDK. Use RelWithDebInfo, because the CPU times of a Debug build do not reflect the speed of the program. A Release build has no Tracy.
+- A Debug or RelWithDebInfo build of the program and the SDK. Use RelWithDebInfo, because the CPU times of a Debug build do not reflect the speed of the program. A Release build has no Tracy, unless the SDK is built with [`REXGLUE_PROFILE_RELEASE`](reference/cmake.md#sdk-build-options).
 - An SDK built with `REXGLUE_ENABLE_TRACY`, which is on by default.
 - The Tracy profiler 0.13.1 from the [Tracy releases](https://github.com/wolfpld/tracy/releases/tag/v0.13.1). Another version can refuse the connection.
 

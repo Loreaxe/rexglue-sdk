@@ -49,9 +49,17 @@ option(REXGLUE_BUILD_PPC_TESTS "Build PPC instruction tests" OFF)
 option(REXGLUE_ENABLE_SANITIZERS "Enable UndefinedBehaviorSanitizer" OFF)
 option(REXGLUE_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(REXGLUE_ENABLE_TRACY "Enable Tracy profiler integration" ON)
+option(REXGLUE_PROFILE_RELEASE "Keep Tracy and the perf counters in the Release configuration" OFF)
 option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)
 option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)
+
+# Is 1 in the configurations that hold Tracy and the perf counters.
+if (REXGLUE_PROFILE_RELEASE)
+  set(REXGLUE_PROFILED_CONFIG 1)
+else ()
+  set(REXGLUE_PROFILED_CONFIG $<NOT:$<CONFIG:Release>>)
+endif ()
 
 if (WIN32)
   set(REXGLUE_GPU_D3D12 ON)

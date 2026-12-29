@@ -48,16 +48,16 @@ foreach (kernel_target rexkernel-objects rexkernel)
     # TARGET_NAME makes install(EXPORT) namespace the target, a plain name leaves consumers
     # linking a bare TracyClient.
     target_link_libraries(
-      ${kernel_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:$<TARGET_NAME:TracyClient>>
+      ${kernel_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:$<TARGET_NAME:TracyClient>>
     )
     target_compile_definitions(
-      ${kernel_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PROFILING>
+      ${kernel_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PROFILING>
     )
   endif ()
 
   if (REXGLUE_ENABLE_PERF_COUNTERS)
     target_compile_definitions(
-      ${kernel_target} PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>
+      ${kernel_target} PUBLIC $<${REXGLUE_PROFILED_CONFIG}:REXGLUE_ENABLE_PERF_COUNTERS>
     )
   endif ()
 
