@@ -6,6 +6,9 @@ file(
   CONFIGURE_DEPENDS "*_test.cpp"
 )
 list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^(gpu/d3d12|kernel/cross_module)/")
+if (NOT REXGLUE_ENABLE_REXNET)
+  list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^net/")
+endif ()
 list(
   APPEND
   _rex_unit_test_sources
