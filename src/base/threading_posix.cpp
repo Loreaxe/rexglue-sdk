@@ -204,7 +204,7 @@ void InstallSignalHandler(SignalType type) {
                                                                                      true)) {
     return;
   }
-  struct sigaction action{};
+  struct sigaction action {};
   action.sa_flags = SA_SIGINFO | SA_RESTART;
   action.sa_sigaction = SignalHandler;
   sigemptyset(&action.sa_mask);
@@ -237,6 +237,12 @@ void SyncMemory() {
 }
 
 void SleepFor(std::chrono::microseconds duration) {
+  // nanosleep of 0 still waits for the timer slack, about 50 us on Linux. A yield is what the
+  // caller asks for, and what the Windows version does.
+  if (duration <= std::chrono::microseconds::zero()) {
+    MaybeYield();
+    return;
+  }
   timespec rqtp = DurationToTimeSpec(duration);
   timespec rmtp = {};
   auto p_rqtp = &rqtp;

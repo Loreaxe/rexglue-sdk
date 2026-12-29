@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include <rex/platform.h>
@@ -41,6 +42,18 @@ REX_TEST_CASE("Sleep never returns before a sub millisecond duration", "[base][s
 REX_TEST_CASE("Sleep never returns before a multi millisecond duration", "[base][sleep]") {
   for (int i = 0; i < 10; ++i) {
     CHECK(TimedSleep(std::chrono::microseconds(3500)) >= std::chrono::microseconds(3500));
+  }
+}
+
+// Proves a sleep of zero or less only yields. A timer wait costs at least the timer slack, about
+// 50 us on Linux, so the fastest of many calls shows which of the two ran.
+REX_TEST_CASE("Sleep of zero or less yields instead of waiting on a timer", "[base][sleep]") {
+  for (const auto duration : {std::chrono::microseconds(0), std::chrono::microseconds(-5)}) {
+    auto fastest = std::chrono::microseconds::max();
+    for (int i = 0; i < 200; ++i) {
+      fastest = std::min(fastest, TimedSleep(duration));
+    }
+    CHECK(fastest < std::chrono::microseconds(20));
   }
 }
 
