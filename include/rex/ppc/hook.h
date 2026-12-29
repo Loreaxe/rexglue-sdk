@@ -22,6 +22,7 @@
 
 #include <rex/memory/mapped_ptr.h>
 #include <rex/platform.h>
+#include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/recompiled_code.h>
@@ -252,43 +253,37 @@
 #endif
 
 /**
- * Defines the body of a hook that calls a native function.
+ * Defines a recompiled function that runs a native function. A profiling build shows each run as a
+ * zone.
  *
- * @param define The macro that defines the function.
+ * @param define The macro that opens the definition.
  * @param subroutine The recompiled function symbol.
- * @param function The native function the hook calls.
- * @param text The name as a string literal, stringized by the caller.
+ * @param function The native function.
+ * @param text The zone name, a string literal.
  *
  * @code
- * REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, ExampleHook, "ExampleFunction");
+ * REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, ExampleHook, "ExampleFunction")
  * @endcode
  */
-#ifdef REXGLUE_ENABLE_PROFILING
-#include <tracy/Tracy.hpp>
 #define REX_DETAIL_HOOK_BODY(define, subroutine, function, text) \
   define(subroutine) {                                           \
-    ZoneNamedN(___tracy_hook_zone, text, TracyIsStarted);        \
-    rex::ppc::GuestToHostThunk<function>(ctx, base);             \
+    REX_PROFILE_SCOPE(text);                                     \
+    ::rex::ppc::GuestToHostThunk<function>(ctx, base);           \
   }
-#else
-#define REX_DETAIL_HOOK_BODY(define, subroutine, function, text) \
-  define(subroutine) {                                           \
-    rex::ppc::GuestToHostThunk<function>(ctx, base);             \
-  }
-#endif
 
 /**
- * Hooks a recompiled function with a native C++ function that takes plain types.
+ * Replaces a recompiled function with a native one. The native function takes its arguments as
+ * plain types, and its result goes to the register the guest caller reads.
  *
- * @param subroutine The recompiled function symbol.
- * @param function The native function the hook calls.
+ * @param guest_symbol The recompiled function symbol.
+ * @param native_call The native function.
  *
  * @code
- * REX_HOOK(ExampleFunction, ExampleHook);
+ * REX_HOOK(ExampleFunction, ExampleHook)
  * @endcode
  */
-#define REX_HOOK(subroutine, function) \
-  REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, function, #subroutine)
+#define REX_HOOK(guest_symbol, native_call) \
+  REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, guest_symbol, native_call, #guest_symbol)
 
 /**
  * Defines a raw hook with access to ctx and base.
@@ -304,53 +299,37 @@
 #define REX_HOOK_RAW(name) REX_DETAIL_HOOK_DEFINE(name)
 
 /**
- * Defines the body of a stub that logs a warning on the first call and at Dev level on later
- * calls.
+ * Defines a recompiled function that only logs. The first call logs a warning and later calls log
+ * at Dev level.
  *
- * @param define The macro that defines the function.
+ * @param define The macro that opens the definition.
  * @param subroutine The recompiled function symbol.
- * @param text The name as a string literal, stringized by the caller.
+ * @param msg A message to log with the name, empty for none.
+ * @param text The logged name, a string literal.
  *
  * @code
- * REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, "ExampleFunction");
+ * REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, "skips the save",
+ * "ExampleFunction")
  * @endcode
  */
-#define REX_DETAIL_STUB_BODY(define, subroutine, text)                        \
-  define(subroutine) {                                                        \
-    static constinit ::std::atomic_flag rex_stub_seen_;                       \
-    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, text, {}); \
-  }
-
-/**
- * Defines a stub that logs a warning on the first call and at Dev level on later calls.
- *
- * @param subroutine The recompiled function symbol.
- *
- * @code
- * REX_STUB(ExampleFunction);
- * @endcode
- */
-#define REX_STUB(subroutine) REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, #subroutine)
-
-/**
- * Defines the body of a stub that logs a message on the first call and at Dev level on later
- * calls.
- *
- * @param define The macro that defines the function.
- * @param subroutine The recompiled function symbol.
- * @param msg The message logged with the stub.
- * @param text The name as a string literal, stringized by the caller.
- *
- * @code
- * REX_DETAIL_STUB_LOG_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, "skips the save",
- * "ExampleFunction");
- * @endcode
- */
-#define REX_DETAIL_STUB_LOG_BODY(define, subroutine, msg, text)                \
+#define REX_DETAIL_STUB_BODY(define, subroutine, msg, text)                    \
   define(subroutine) {                                                         \
     static constinit ::std::atomic_flag rex_stub_seen_;                        \
     ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, text, msg); \
   }
+
+/**
+ * Replaces a recompiled function with one that logs its name and returns. Every register keeps its
+ * value.
+ *
+ * @param subroutine The recompiled function symbol.
+ *
+ * @code
+ * REX_STUB(ExampleFunction)
+ * @endcode
+ */
+#define REX_STUB(subroutine) \
+  REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, "", #subroutine)
 
 /**
  * Defines a stub that logs a message on the first call and at Dev level on later calls.
@@ -363,7 +342,7 @@
  * @endcode
  */
 #define REX_STUB_LOG(subroutine, msg) \
-  REX_DETAIL_STUB_LOG_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, msg, #subroutine)
+  REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, msg, #subroutine)
 
 /**
  * Defines the body of a stub that returns a fixed value in r3 and logs it like REX_STUB.
@@ -422,7 +401,7 @@
  * @endcode
  */
 #define REX_EXPORT_STUB(name) \
-  REX_DETAIL_STUB_BODY(REX_DETAIL_EXPORT_DEFINE, name, REX_DETAIL_EXPAND_TEXT(name))
+  REX_DETAIL_STUB_BODY(REX_DETAIL_EXPORT_DEFINE, name, "", REX_DETAIL_EXPAND_TEXT(name))
 
 /**
  * Defines a stub that returns a fixed value and whose symbol a kernel export table links against.
