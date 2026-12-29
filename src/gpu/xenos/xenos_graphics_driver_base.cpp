@@ -80,8 +80,7 @@ Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
     presentation_->SetWindow(window);
     return Ok();
   }
-  CreateProvider(true);
-  if (!provider_) {
+  if (!CreateProvider(true)) {
     return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");
   }
   presentation_ = XenosPresentation::Create(
@@ -152,13 +151,14 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
   write_watch_ = &watch;
   guest_interrupts_ = &interrupts;
 
-  if (!provider_) {
-    CreateProvider(false);
+  if (!provider_ && !CreateProvider(false)) {
+    return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");
   }
 
   command_processor_ = CreateCommandProcessor();
   if (!command_processor_->Initialize()) {
     REXGPU_ERROR("Unable to initialize command processor");
+    command_processor_.reset();
     return Err(ErrorCategory::kRuntime, "Unable to initialize command processor");
   }
   command_processor_->SetDesiredSwapPostEffect(ParseSwapPostEffect(swap_post_effect.Get()));

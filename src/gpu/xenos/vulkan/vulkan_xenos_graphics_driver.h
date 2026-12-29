@@ -33,7 +33,7 @@ class VulkanXenosGraphicsDriver : public XenosGraphicsDriverBase {
   std::string_view GetName() const override { return "vulkan"; }
 
  protected:
-  void CreateProvider(bool with_presentation) override;
+  [[nodiscard]] bool CreateProvider(bool with_presentation) override;
 
  private:
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;

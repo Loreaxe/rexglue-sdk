@@ -47,6 +47,7 @@ struct GraphicsSystem::State {
 
   GraphicsSystem& owner;
   rex::gpu::IGraphicsDriver* driver = nullptr;
+  bool driver_optional = false;
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
   rex::gpu::IXenosGraphicsDriver* xenos = nullptr;
   std::jthread present_thread;

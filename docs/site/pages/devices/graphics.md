@@ -22,6 +22,8 @@ The driver is selected in two steps:
 
 In a program that requires `xenos`, startup fails when the selection finds no driver, or finds a driver that is not a Xenos driver. [`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
 
+A program that can draw without the driver sets `AppSysRequirements::graphics_optional`. It then starts when the driver module does not load, the selection fails or the host GPU does not do what the driver needs, and the graphics system logs a warning with the cause. `IGraphicsSystem::HasDriver` returns false from then on. The driver sets up its command processor when a game attaches, so ask after `TitleRuntime::Launch`.
+
 `gpu.d3d12.adapter` and `gpu.vulkan.device` choose the host GPU by its index when the machine has more than one. The default of both, -1, lets the driver choose. `gpu.d3d12.adapter = -2` selects WARP, the software adapter of Direct3D. Both are read once, when the driver starts.
 
 ## Picture and Frame Rate

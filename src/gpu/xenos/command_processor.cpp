@@ -193,16 +193,36 @@ bool CommandProcessor::Initialize() {
   }
 
   worker_running_ = true;
-  auto thread = guest_interrupts_.StartHostThread("GPU Commands", [this](const std::stop_token&) {
-    worker_thread_id_ = std::this_thread::get_id();
-    WorkerThreadMain();
-  });
+  // The context belongs to the worker thread, and a title cannot start without one.
+  platform::Fence setup_done;
+  bool is_set_up = false;
+  auto thread = guest_interrupts_.StartHostThread(
+      "GPU Commands", [this, &setup_done, &is_set_up](const std::stop_token&) {
+        REX_PROFILE_THREAD("GPU Commands");
+        worker_thread_id_ = std::this_thread::get_id();
+        const bool runs = SetupContext();
+        if (!runs) {
+          ShutdownContext();
+        }
+        is_set_up = runs;
+        // Initialize returns from here on, so neither reference is used again.
+        setup_done.Signal();
+        if (runs) {
+          WorkerThreadMain();
+        }
+      });
   if (!thread) {
     REXGPU_ERROR("Unable to start the command processor thread, {}", thread.error().message);
     return false;
   }
   worker_thread_ = std::move(*thread);
 
+  setup_done.Wait();
+  if (!is_set_up) {
+    REXGPU_ERROR("Unable to set up the command processor context");
+    Shutdown();
+    return false;
+  }
   return true;
 }
 
@@ -345,11 +365,6 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
 }
 
 void CommandProcessor::WorkerThreadMain() {
-  REX_PROFILE_THREAD("GPU Commands");
-  if (!SetupContext()) {
-    REXGPU_FATAL("Unable to setup command processor internal state");
-  }
-
   while (worker_running_) {
     RunPendingFns();
 

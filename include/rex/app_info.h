@@ -19,12 +19,17 @@ namespace rex {
 
 struct AppSysRequirements {
   GraphicsFamily graphics_family = GraphicsFamily::kNone; /**< kNone for no graphics driver. */
+  /**
+   * With a driver that is missing or fails before the title starts, the app goes on without one.
+   * IGraphicsSystem::HasDriver tells, for good once the title is launched.
+   */
+  bool graphics_optional = false;
   bool audio = false;
   bool input = false; /**< At least one input driver is required. */
   bool ui = false;    /**< A UI driver with a window is required. */
 };
 
-REX_DECLARE_INTERFACE(IAppInfo, 1)
+REX_DECLARE_INTERFACE(IAppInfo, 2)
 /** Returns what the app requires of the systems. */
   virtual const AppSysRequirements& GetRequirements() const = 0;
 

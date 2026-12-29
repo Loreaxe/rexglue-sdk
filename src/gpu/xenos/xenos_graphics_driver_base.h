@@ -159,8 +159,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    * Builds the driver provider.
    *
    * @param with_presentation False only on headless guest GPU paths.
+   * @return False when the driver needs a provider and has none, as without a usable host GPU.
    */
-  virtual void CreateProvider(bool with_presentation) = 0;
+  [[nodiscard]] virtual bool CreateProvider(bool with_presentation) = 0;
 
   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
 

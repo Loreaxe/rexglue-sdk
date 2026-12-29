@@ -41,6 +41,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/setting.h>
 #include <rex/title.h>
+#include <rex/xenos/register.h>
 
 #include "codegen/tool_runtime.h"
 #include "kernel/title_state.h"
@@ -60,6 +61,7 @@ using namespace std::chrono_literals;
 
 struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
+  std::atomic<bool> refuses_title{false};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
   std::atomic<rex::u32> ring_calls{0};
@@ -85,6 +87,7 @@ struct FakeData {
       events.clear();
     }
     every_wait_is_new_frame = true;
+    refuses_title = false;
     new_frames = 0;
     presents = 0;
     ring_calls = 0;
@@ -142,6 +145,14 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
     g_fake.Log("end");
     ++g_fake.presents;
   }
+  rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
+                                rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
+    if (g_fake.refuses_title) {
+      return rex::Err(rex::ErrorCategory::kRuntime, "the fake GPU refuses the title");
+    }
+    return {};
+  }
+  void DetachTitle() override { g_fake.Log("detach"); }
   bool CaptureFrame(rex::gpu::FrameImage& image) override {
     image.width = 1;
     image.height = 1;
@@ -203,6 +214,8 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
   /** Sets gpu.offscreen. Change it before StartApp. */
   bool offscreen = false;
+  /** The graphics_optional requirement. Change it before StartApp. */
+  bool graphics_optional = false;
 
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
@@ -214,6 +227,7 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   rex::AppSysRequirements GetRequirements() const override {
     rex::AppSysRequirements requirements;
     requirements.graphics_family = family_;
+    requirements.graphics_optional = graphics_optional;
     requirements.ui = with_ui_;
     return requirements;
   }
@@ -475,6 +489,37 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
   CHECK(g_fake.write_back_calls.load() == 1);
   CHECK(g_fake.last_write_index.load() == 0x20);
   CHECK(g_fake.last_write_value.load() == 0x55);
+}
+
+REX_TEST_CASE("a title runs without an optional driver that refuses it", "[gpu]") {
+  GraphicsApp app("fake");
+  app.graphics_optional = true;
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
+  CHECK(graphics.HasDriver());
+  g_fake.refuses_title = true;
+  auto& state = StateOf(tool->GetRuntime());
+  REQUIRE(state.AttachSystems(app.GetGraphicsControl(), nullptr, nullptr, nullptr, nullptr,
+                              rex::VideoMode{}));
+  CHECK_FALSE(graphics.HasDriver());
+  CHECK(g_fake.Events().back() == "detach");
+  // The registers are those of an app without a driver.
+  constexpr rex::u32 kWritePointer =
+      kRegisterBase + static_cast<rex::u32>(rex::xenos::Register::CP_RB_WPTR) * 4;
+  rex::ppc::MMIOStore32(kWritePointer, 0x55);
+  CHECK(rex::ppc::MMIOLoad32(kWritePointer) == 0x55);
+  CHECK(g_fake.last_write_value.load() == 0);
+}
+
+REX_TEST_CASE("a title does not launch with a required driver that refuses it", "[gpu]") {
+  GraphicsApp app("fake");
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  g_fake.refuses_title = true;
+  CHECK_FALSE(StateOf(tool->GetRuntime())
+                  .AttachSystems(app.GetGraphicsControl(), nullptr, nullptr, nullptr, nullptr,
+                                 rex::VideoMode{}));
 }
 
 REX_TEST_CASE("GetProcessRuntime is the loaded runtime and null after Unload", "[gpu][runtime]") {

@@ -34,7 +34,7 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
   std::string_view GetName() const override { return "d3d12"; }
 
  protected:
-  void CreateProvider(bool with_presentation) override;
+  [[nodiscard]] bool CreateProvider(bool with_presentation) override;
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
 
   D3D12Settings d3d12_settings_;

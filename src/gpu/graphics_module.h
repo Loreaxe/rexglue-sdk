@@ -50,6 +50,9 @@ class GraphicsModule final : public Module {
  private:
   GraphicsSystem& GetOrCreateSystem();
 
+  /** Selects the driver and starts the system with it. Leaves no driver behind on an error. */
+  [[nodiscard]] Result<void> StartDriver();
+
   const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<GraphicsSystem> system_;
   bool retired_ = false;

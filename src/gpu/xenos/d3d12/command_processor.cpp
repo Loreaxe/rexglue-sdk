@@ -2985,6 +2985,10 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 }
 
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+  if (submission_fence_ == nullptr || queue_operations_since_submission_fence_ == nullptr) {
+    // The setup failed before there was anything to submit.
+    return;
+  }
   auto wait_for_fence_event = [this]() {
     REX_PROFILE_SCOPE("Wait for the GPU");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS

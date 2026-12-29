@@ -319,7 +319,7 @@ Each system has a setting that lists its drivers. The app turns the names into d
 
 | Driver type | Setting | Driver module loads | When no driver starts |
 |---|---|---|---|
-| Graphics | `gpu.driver` | When the app requires a graphics family | `App::Init` fails. |
+| Graphics | `gpu.driver` | When the app requires a graphics family | `App::Init` fails, unless the app sets `graphics_optional`. |
 | Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and `App::Init` fails with "no audio driver is available". An app that does not require audio starts no audio driver. |
 | Input | `hid.drivers` | Always, when `rexhid` is in the module list | Each name that fails logs a warning. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
 | UI | `ui.driver` | When the app requires a UI | The UI system logs a warning with the cause, and `App::Init` fails with "no UI driver is available". An app that does not require a UI starts no UI driver. |
@@ -331,6 +331,7 @@ Each system has a setting that lists its drivers. The app turns the names into d
 | Field | Purpose |
 |---|---|
 | `graphics_family` | `kXenos` requires a Xenos graphics driver. `kNone` starts no graphics driver. |
+| `graphics_optional` | With a graphics driver that is missing or fails before the title starts, the app logs a warning and goes on without one. |
 | `audio` | Requires an audio driver. |
 | `input` | Requires at least one input driver. |
 | `ui` | Requires a UI driver with a display and an open window. |

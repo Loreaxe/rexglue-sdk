@@ -57,6 +57,9 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::function<void(HeadlessApp&)> body;
 
+  /** The graphics_optional requirement. Change it before Start. */
+  bool graphics_optional = false;
+
   rex::test::BodyFailure failure;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
@@ -71,6 +74,7 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::AppSysRequirements GetRequirements() const override {
     rex::AppSysRequirements needs;
     needs.graphics_family = rex::GraphicsFamily::kXenos;
+    needs.graphics_optional = graphics_optional;
     return needs;
   }
 
@@ -175,6 +179,23 @@ REX_TEST_CASE_METHOD(Fixture, "required graphics missing stops the app with its 
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexgpu-xenos-nosuch") != std::string::npos);
   app.Finish();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "optional graphics missing starts the app without a driver",
+                     "[gpu][headless]") {
+  for (const char* driver : {"nosuch", "none"}) {
+    CAPTURE(driver);
+    HeadlessApp app(driver);
+    app.graphics_optional = true;
+    bool ran = false;
+    app.body = [&ran](HeadlessApp& self) {
+      CHECK_FALSE(self.GetGraphics().HasDriver());
+      ran = true;
+    };
+    REQUIRE(app.Start());
+    CHECK(app.Finish() == 0);
+    CHECK(ran);
+  }
 }
 
 namespace no_driver_tests {

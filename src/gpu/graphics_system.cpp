@@ -173,12 +173,18 @@ void GraphicsSystem::Stop() {
 
 Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch, IGuestInterrupts& interrupts) {
-  if (state_->driver == nullptr) {
-    state_->title_info = info;
-    state_->memory = &memory;
-    return {};
+  if (rex::gpu::IGraphicsDriver* const driver = state_->driver; driver != nullptr) {
+    auto attached = driver->AttachTitle(info, memory, watch, interrupts);
+    if (attached || !state_->driver_optional) {
+      return attached;
+    }
+    REXGPU_WARN("the title runs without a graphics driver, {}", attached.error().message);
+    Stop();
+    driver->DetachTitle();
   }
-  return state_->driver->AttachTitle(info, memory, watch, interrupts);
+  state_->title_info = info;
+  state_->memory = &memory;
+  return {};
 }
 
 void GraphicsSystem::DetachTitle() {
@@ -187,6 +193,10 @@ void GraphicsSystem::DetachTitle() {
   } else {
     state_->memory = nullptr;
   }
+}
+
+void GraphicsSystem::SetDriverOptional(bool optional) {
+  state_->driver_optional = optional;
 }
 
 void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {

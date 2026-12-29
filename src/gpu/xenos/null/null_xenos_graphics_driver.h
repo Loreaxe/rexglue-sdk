@@ -29,7 +29,7 @@ class NullXenosGraphicsDriver final : public XenosGraphicsDriverBase {
   [[nodiscard]] Result<void> SetSurface(const NativeWindow& window) override;
 
  protected:
-  void CreateProvider(bool with_presentation) override;
+  [[nodiscard]] bool CreateProvider(bool with_presentation) override;
 
  private:
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;

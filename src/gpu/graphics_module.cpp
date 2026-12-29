@@ -48,6 +48,16 @@ Result<void> GraphicsModule::Init() {
   if (needs_->graphics_family == GraphicsFamily::kNone) {
     return Ok();
   }
+  system_->SetDriverOptional(needs_->graphics_optional);
+  auto started = StartDriver();
+  if (!started && needs_->graphics_optional) {
+    REXGPU_WARN("the app goes on without a graphics driver, {}", started.error().message);
+    return Ok();
+  }
+  return started;
+}
+
+Result<void> GraphicsModule::StartDriver() {
   rex::ui::IUISystem* ui = factory_->Get<rex::ui::IUISystem>();
   if (!ui) {
     return Err(ErrorCategory::kModule, "the graphics module finds no UI system");

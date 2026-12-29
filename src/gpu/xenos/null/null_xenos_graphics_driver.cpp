@@ -12,7 +12,9 @@ Result<void> NullXenosGraphicsDriver::SetSurface(const NativeWindow&) {
   return Ok();
 }
 
-void NullXenosGraphicsDriver::CreateProvider(bool) {}
+bool NullXenosGraphicsDriver::CreateProvider(bool) {
+  return true;
+}
 
 std::unique_ptr<CommandProcessor> NullXenosGraphicsDriver::CreateCommandProcessor() {
   return std::make_unique<NullCommandProcessor>(this, title_info_, *physical_memory_, *write_watch_,

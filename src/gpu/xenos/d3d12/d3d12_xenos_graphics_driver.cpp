@@ -53,10 +53,11 @@ void D3D12XenosGraphicsDriver::Shutdown() {
   }
 }
 
-void D3D12XenosGraphicsDriver::CreateProvider(bool /*with_presentation*/) {
+bool D3D12XenosGraphicsDriver::CreateProvider(bool /*with_presentation*/) {
   // The presenter creates swapchains per window, so the provider ignores with_presentation.
   provider_ =
       rex::gpu::d3d12::D3D12Provider::Create(d3d12_settings_.adapter.Get(), d3d12_settings_);
+  return provider_ != nullptr;
 }
 
 std::unique_ptr<CommandProcessor> D3D12XenosGraphicsDriver::CreateCommandProcessor() {

@@ -64,6 +64,13 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void Stop();
 
   /**
+   * Chooses what AttachTitle does when the driver refuses the title.
+   *
+   * @param optional True to stop the driver and run the title without one, false to fail.
+   */
+  void SetDriverOptional(bool optional);
+
+  /**
    * Sets what draws the overlays in each present.
    *
    * @param hook Called on the present thread between BeginPresent and EndPresent.
