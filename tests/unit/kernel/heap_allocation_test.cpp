@@ -10,13 +10,17 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
+#include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
 #include <rex/kernel/heap.h>
 #include <rex/memory/virtual_memory.h>
@@ -251,6 +255,26 @@ REX_TEST_CASE("Heap allocation rounds size up to page size", "[kernel][heap]") {
 
     heap->Release(addr, nullptr);
   }
+}
+
+REX_TEST_CASE("A heap allocation larger than its range logs the size and the range",
+              "[kernel][heap]") {
+  auto& memory = GetTestMemory();
+  auto* heap = MutableHeap(memory.LookupHeap(0x10000000));
+  REQUIRE(heap != nullptr);
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  u32 address = 0;
+  CHECK_FALSE(heap->AllocRange(0x10000000, 0x10001000, 0x5000, 0x1000,
+                               rex::kernel::kMemoryAllocationReserve,
+                               rex::kernel::kMemoryProtectRead, false, &address));
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  CHECK(std::ranges::any_of(messages, [](const auto& message) {
+    return message.text.find("size 0x5000 (5 pages of 0x1000)") != std::string::npos &&
+           message.text.find("in 0x10000000-0x10001000") != std::string::npos;
+  }));
 }
 
 REX_TEST_CASE("Heap allocation rounds alignment up to page size", "[kernel][heap]") {

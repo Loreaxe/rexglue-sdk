@@ -1377,7 +1377,12 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
 
   u32 available_page_count = high_page_number - low_page_number + 1;
   if (!page_count || page_count > available_page_count) {
-    DeferLog(rex::log::Level::kError, "BaseHeap::Alloc page count too big for requested range");
+    DeferLog(rex::log::Level::kError,
+             "BaseHeap::Alloc page count too big for requested range: size 0x{:X} ({} pages of "
+             "0x{:X}), {} pages in 0x{:08X}-0x{:08X}, alignment 0x{:X}, type 0x{:X}, protect "
+             "0x{:X}, top down {}",
+             size, page_count, page_size_, available_page_count, low_address, high_address,
+             alignment, allocation_type, protect, top_down);
     return false;
   }
 
