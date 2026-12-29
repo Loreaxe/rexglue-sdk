@@ -125,3 +125,65 @@ REX_TEST_CASE("A hidden return pointer shifts the arguments of a signature", "[p
   STATIC_REQUIRE_FALSE(HiddenReturnType<ByValue<rex::be_u32>>);
   STATIC_REQUIRE(HiddenReturnType<ByValue<PPCVRegister>>);
 }
+
+REX_TEST_CASE("A place starts empty and an empty list has no places", "[ppc][hook_shapes]") {
+  constexpr ArgPlace kEmpty{};
+  STATIC_REQUIRE(kEmpty.slot == 0);
+  STATIC_REQUIRE(kEmpty.slots == 0);
+  STATIC_REQUIRE(kEmpty.gpr == -1);
+  STATIC_REQUIRE(kEmpty.fpr == -1);
+  STATIC_REQUIRE(kEmpty.vr == -1);
+  STATIC_REQUIRE_FALSE(kEmpty.stack);
+  STATIC_REQUIRE(PlaceArgs<>().size() == 0);
+  STATIC_REQUIRE(PlaceFunctionArgs<+[] {}>().size() == 0);
+}
+
+REX_TEST_CASE("Floats use up the slots of the integers after them", "[ppc][hook_shapes]") {
+  constexpr auto kPlaces = PlaceArgs<f32, f64, f32, f64, f32, f64, f32, u32, u32>();
+  STATIC_REQUIRE(kPlaces[6].fpr == 6);
+  STATIC_REQUIRE_FALSE(kPlaces[6].stack);
+  STATIC_REQUIRE(kPlaces[7].gpr == 7);
+  STATIC_REQUIRE_FALSE(kPlaces[7].stack);
+  STATIC_REQUIRE(kPlaces[8].gpr == -1);
+  STATIC_REQUIRE(kPlaces[8].slot == 8);
+  STATIC_REQUIRE(kPlaces[8].stack);
+}
+
+REX_TEST_CASE("An integer after a vector on the stack follows it", "[ppc][hook_shapes]") {
+  using V = PPCVRegister;
+  constexpr auto kEven = PlaceArgs<V, V, V, V, V, V, V, V, V, V, V, V, V, V, u32>();
+  STATIC_REQUIRE(kEven[14].slot == 10);
+  STATIC_REQUIRE(kEven[14].gpr == -1);
+  STATIC_REQUIRE(kEven[14].stack);
+  constexpr auto kOdd = PlaceArgs<u32, u32, u32, u32, u32, u32, u32, u32, u32, V, V, V, V, V, V, V,
+                                  V, V, V, V, V, V, V, u32>();
+  STATIC_REQUIRE(kOdd[8].slot == 8);
+  STATIC_REQUIRE(kOdd[21].vr == 12);
+  STATIC_REQUIRE(kOdd[22].slot == 10);
+  STATIC_REQUIRE(kOdd[22].slots == 2);
+  STATIC_REQUIRE(kOdd[23].slot == 12);
+}
+
+REX_TEST_CASE("A structure past the 8th slot has no register", "[ppc][hook_shapes]") {
+  constexpr auto kPlaces =
+      PlaceArgs<u32, u32, u32, u32, u32, u32, u32, u32, ByValue<Twelve>, u32>();
+  STATIC_REQUIRE(kPlaces[8].gpr == -1);
+  STATIC_REQUIRE(kPlaces[8].slot == 8);
+  STATIC_REQUIRE(kPlaces[8].slots == 2);
+  STATIC_REQUIRE(kPlaces[8].stack);
+  STATIC_REQUIRE(kPlaces[9].slot == 10);
+}
+
+REX_TEST_CASE("A hidden return pointer moves the 8th argument to the stack", "[ppc][hook_shapes]") {
+  using Hidden = ByValue<Twelve> (*)(u32, f64, u32, u32, u32, u32, u32, u32);
+  constexpr auto kHidden = PlaceSignatureArgs(static_cast<Hidden>(nullptr));
+  STATIC_REQUIRE(kHidden.size() == 8);
+  STATIC_REQUIRE(kHidden[0].slot == 1);
+  STATIC_REQUIRE(kHidden[1].fpr == 0);
+  STATIC_REQUIRE(kHidden[2].gpr == 3);
+  STATIC_REQUIRE(kHidden[7].gpr == -1);
+  STATIC_REQUIRE(kHidden[7].slot == 8);
+  STATIC_REQUIRE(kHidden[7].stack);
+  using Plain = ByValue<rex::be_u32> (*)(u32);
+  STATIC_REQUIRE(PlaceSignatureArgs(static_cast<Plain>(nullptr))[0].gpr == 0);
+}
