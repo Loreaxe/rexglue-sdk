@@ -6,8 +6,8 @@
 #include <rex/logging/log_category.h>
 
 #include "excrypt.h"
+#include "filesystem/pe_format.h"
 #include "lzx.h"
-#include "pe/pe_image.h"
 #include <rex/kernel/types/xex.h>
 
 namespace rex::filesystem {
@@ -598,40 +598,37 @@ Result<void> XEXImage::ApplyImageDelta(const IXEXImage& patch_image, std::span<u
 }
 
 [[nodiscard]] Result<PEInfo> ParsePE(std::span<const u8> image) {
-  if (image.size() < sizeof(IMAGE_DOS_HEADER)) {
+  if (image.size() < sizeof(pe::DOSHeader)) {
     return FormatError<PEInfo>("PE image is smaller than its DOS header");
   }
-  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image.data());
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+  const auto* dos = reinterpret_cast<const pe::DOSHeader*>(image.data());
+  if (dos->magic != pe::kDOSMagic) {
     return FormatError<PEInfo>("PE signature mismatch, the image was decoded with the wrong key");
   }
-  const size_t nt_offset = static_cast<u32>(dos->e_lfanew);
-  if (nt_offset + sizeof(IMAGE_NT_HEADERS32) > image.size()) {
+  const size_t nt_offset = dos->pe_offset;
+  if (nt_offset + sizeof(pe::PEHeaders) > image.size()) {
     return FormatError<PEInfo>("PE NT headers are out of range");
   }
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image.data() + nt_offset);
-  const auto& file = nt->FileHeader;
-  const auto& optional = nt->OptionalHeader;
-  if (nt->Signature != IMAGE_NT_SIGNATURE || file.Machine != IMAGE_FILE_MACHINE_POWERPCBE ||
-      !(file.Characteristics & IMAGE_FILE_32BIT_MACHINE) ||
-      file.SizeOfOptionalHeader != IMAGE_SIZEOF_NT_OPTIONAL_HEADER ||
-      optional.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-      optional.Subsystem != IMAGE_SUBSYSTEM_XBOX) {
+  const auto* nt = reinterpret_cast<const pe::PEHeaders*>(image.data() + nt_offset);
+  const auto& file = nt->file;
+  const auto& optional = nt->optional;
+  if (nt->signature != pe::kPESignature || file.machine != pe::kMachinePowerPCBE ||
+      !(file.flags & pe::kFileIs32Bit) ||
+      file.optional_header_size != sizeof(pe::OptionalHeader32) ||
+      optional.magic != pe::kOptionalHeader32Magic || optional.subsystem != pe::kSubsystemXbox) {
     return FormatError<PEInfo>("Not a big endian PowerPC PE image");
   }
-  const size_t sections_offset =
-      nt_offset + 4 + sizeof(IMAGE_FILE_HEADER) + file.SizeOfOptionalHeader;
-  if (sections_offset + size_t{file.NumberOfSections} * sizeof(IMAGE_SECTION_HEADER) >
-      image.size()) {
+  const size_t sections_offset = nt_offset + 4 + sizeof(pe::FileHeader) + file.optional_header_size;
+  if (sections_offset + size_t{file.section_count} * sizeof(pe::SectionHeader) > image.size()) {
     return FormatError<PEInfo>("PE section table is out of range");
   }
   const size_t sections_end =
-      sections_offset + size_t{file.NumberOfSections} * sizeof(IMAGE_SECTION_HEADER);
-  size_t header_size = optional.SizeOfHeaders;
+      sections_offset + size_t{file.section_count} * sizeof(pe::SectionHeader);
+  size_t header_size = optional.headers_size;
   const auto* section_table =
-      reinterpret_cast<const IMAGE_SECTION_HEADER*>(image.data() + sections_offset);
-  for (u16 n = 0; n < file.NumberOfSections; ++n) {
-    header_size = std::min<size_t>(header_size, section_table[n].VirtualAddress);
+      reinterpret_cast<const pe::SectionHeader*>(image.data() + sections_offset);
+  for (u16 n = 0; n < file.section_count; ++n) {
+    header_size = std::min<size_t>(header_size, section_table[n].rva);
   }
   header_size = std::min(header_size, image.size());
   if (header_size == 0 || sections_end > header_size) {
@@ -639,21 +636,19 @@ Result<void> XEXImage::ApplyImageDelta(const IXEXImage& patch_image, std::span<u
   }
   PEInfo info;
   info.header_size = static_cast<u32>(header_size);
-  info.time_date_stamp = file.TimeDateStamp;
-  info.exception_directory_rva =
-      optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress;
-  info.exception_directory_size = optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size;
-  const auto* sections =
-      reinterpret_cast<const IMAGE_SECTION_HEADER*>(image.data() + sections_offset);
-  for (u16 n = 0; n < file.NumberOfSections; ++n) {
+  info.time_date_stamp = file.time_date_stamp;
+  info.exception_directory_rva = optional.directories[pe::kExceptionDirectory].rva;
+  info.exception_directory_size = optional.directories[pe::kExceptionDirectory].size;
+  const auto* sections = reinterpret_cast<const pe::SectionHeader*>(image.data() + sections_offset);
+  for (u16 n = 0; n < file.section_count; ++n) {
     PESection section{};
-    std::memcpy(section.name, sections[n].Name, 8);
+    std::memcpy(section.name, sections[n].name.data(), sections[n].name.size());
     section.name[8] = 0;
-    section.raw_address = sections[n].PointerToRawData;
-    section.raw_size = sections[n].SizeOfRawData;
-    section.address = sections[n].VirtualAddress;
-    section.size = sections[n].Misc.VirtualSize;
-    section.flags = sections[n].Characteristics;
+    section.raw_address = sections[n].raw_offset;
+    section.raw_size = sections[n].raw_size;
+    section.address = sections[n].rva;
+    section.size = sections[n].virtual_size;
+    section.flags = sections[n].flags;
     info.sections.push_back(section);
   }
   return info;

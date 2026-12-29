@@ -33,7 +33,7 @@
 #include "kernel/kernel_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/xboxkrnl/loaded_command_line.h"
-#include "pe/pe_image.h"
+#include "filesystem/pe_format.h"
 #include "kernel/module_registry.h"
 #include "kernel/title_state.h"
 
@@ -137,25 +137,25 @@ constexpr u32 kExportOrdinal = 1;
 
 std::vector<u8> BuildExportImage() {
   std::vector<u8> image(kExportImageSize, 0);
-  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.data());
-  dos->e_magic = IMAGE_DOS_SIGNATURE;
-  dos->e_cblp = 0x90;
-  dos->e_lfanew = 0x80;
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(image.data() + 0x80);
-  nt->Signature = IMAGE_NT_SIGNATURE;
-  nt->FileHeader.Machine = IMAGE_FILE_MACHINE_POWERPCBE;
-  nt->FileHeader.NumberOfSections = 1;
-  nt->FileHeader.SizeOfOptionalHeader = IMAGE_SIZEOF_NT_OPTIONAL_HEADER;
-  nt->FileHeader.Characteristics = IMAGE_FILE_32BIT_MACHINE;
-  nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
-  nt->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_XBOX;
-  nt->OptionalHeader.SizeOfHeaders = 0x1000;
-  auto* section = reinterpret_cast<IMAGE_SECTION_HEADER*>(image.data() + 0x80 + 24 +
-                                                          IMAGE_SIZEOF_NT_OPTIONAL_HEADER);
-  std::memcpy(section->Name, ".text", 5);
-  section->VirtualAddress = 0x1000;
-  section->Misc.VirtualSize = 0x1000;
-  section->Characteristics = rex::filesystem::kPESectionMemoryExecute;
+  namespace pe = rex::filesystem::pe;
+  auto* dos = reinterpret_cast<pe::DOSHeader*>(image.data());
+  dos->magic = pe::kDOSMagic;
+  dos->last_page_size = 0x90;
+  dos->pe_offset = 0x80;
+  auto* nt = reinterpret_cast<pe::PEHeaders*>(image.data() + 0x80);
+  nt->signature = pe::kPESignature;
+  nt->file.machine = pe::kMachinePowerPCBE;
+  nt->file.section_count = 1;
+  nt->file.optional_header_size = sizeof(pe::OptionalHeader32);
+  nt->file.flags = pe::kFileIs32Bit;
+  nt->optional.magic = pe::kOptionalHeader32Magic;
+  nt->optional.subsystem = pe::kSubsystemXbox;
+  nt->optional.headers_size = 0x1000;
+  auto* section = reinterpret_cast<pe::SectionHeader*>(image.data() + 0x80 + sizeof(pe::PEHeaders));
+  std::memcpy(section->name.data(), ".text", 5);
+  section->rva = 0x1000;
+  section->virtual_size = 0x1000;
+  section->flags = rex::filesystem::kPESectionMemoryExecute;
   return image;
 }
 }  // namespace
@@ -212,9 +212,10 @@ REX_TEST_CASE("The exception directory is read from the cached PE info when the 
   rex::test::XEXSpec spec;
   spec.load_address = kExportImageBase;
   spec.image = BuildExportImage();
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(spec.image.data() + 0x80);
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress = kDirectoryRva;
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size = kDirectorySize;
+  namespace pe = rex::filesystem::pe;
+  auto* nt = reinterpret_cast<pe::PEHeaders*>(spec.image.data() + 0x80);
+  nt->optional.directories[pe::kExceptionDirectory].rva = kDirectoryRva;
+  nt->optional.directories[pe::kExceptionDirectory].size = kDirectorySize;
   const auto file = rex::test::BuildXEX(spec);
   rex::kernel::XEXModule xex(StateOf(runtime).GetFunctionDispatcher(), runtime);
   REQUIRE(xex.Load("exporter", "game:\\exporter.xex", file.data(), file.size()));

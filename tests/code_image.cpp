@@ -16,7 +16,7 @@
 #include <rex/logging/logger.h>
 
 #include "base/xex_builder.h"
-#include "pe/pe_image.h"
+#include "filesystem/pe_format.h"
 #include "rexglue/log_categories.h"
 #include "test_memory.h"
 
@@ -25,39 +25,37 @@ namespace rex::test {
 std::vector<u8> BuildCodeImage(std::span<const u32> words, std::span<const PDataEntry> pdata,
                                std::span<const u32> rdata, u32 base) {
   std::vector<u8> image(kCodeImageSize, 0);
-  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.data());
-  dos->e_magic = IMAGE_DOS_SIGNATURE;
-  dos->e_cblp = 0x90;
-  dos->e_lfanew = 0x80;
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(image.data() + 0x80);
-  nt->Signature = IMAGE_NT_SIGNATURE;
-  nt->FileHeader.Machine = IMAGE_FILE_MACHINE_POWERPCBE;
-  nt->FileHeader.NumberOfSections = rdata.empty() ? 2 : 3;
-  nt->FileHeader.SizeOfOptionalHeader = IMAGE_SIZEOF_NT_OPTIONAL_HEADER;
-  nt->FileHeader.Characteristics = IMAGE_FILE_32BIT_MACHINE;
-  nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
-  nt->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_XBOX;
-  nt->OptionalHeader.ImageBase = base;
-  nt->OptionalHeader.SizeOfHeaders = kCodeImageCodeOffset;
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress =
-      kCodeImagePDataOffset;
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size =
-      static_cast<u32>(pdata.size() * 8);
-  auto* section = reinterpret_cast<IMAGE_SECTION_HEADER*>(image.data() + 0x80 + 24 +
-                                                          IMAGE_SIZEOF_NT_OPTIONAL_HEADER);
-  std::memcpy(section->Name, ".text", 5);
-  section->VirtualAddress = kCodeImageCodeOffset;
-  section->Misc.VirtualSize = std::max<u32>(0x200, static_cast<u32>(words.size() * 4));
-  section->Characteristics = rex::filesystem::kPESectionMemoryExecute;
+  namespace pe = rex::filesystem::pe;
+  auto* dos = reinterpret_cast<pe::DOSHeader*>(image.data());
+  dos->magic = pe::kDOSMagic;
+  dos->last_page_size = 0x90;
+  dos->pe_offset = 0x80;
+  auto* nt = reinterpret_cast<pe::PEHeaders*>(image.data() + 0x80);
+  nt->signature = pe::kPESignature;
+  nt->file.machine = pe::kMachinePowerPCBE;
+  nt->file.section_count = rdata.empty() ? 2 : 3;
+  nt->file.optional_header_size = sizeof(pe::OptionalHeader32);
+  nt->file.flags = pe::kFileIs32Bit;
+  nt->optional.magic = pe::kOptionalHeader32Magic;
+  nt->optional.subsystem = pe::kSubsystemXbox;
+  nt->optional.image_base = base;
+  nt->optional.headers_size = kCodeImageCodeOffset;
+  nt->optional.directories[pe::kExceptionDirectory].rva = kCodeImagePDataOffset;
+  nt->optional.directories[pe::kExceptionDirectory].size = static_cast<u32>(pdata.size() * 8);
+  auto* section = reinterpret_cast<pe::SectionHeader*>(image.data() + 0x80 + sizeof(pe::PEHeaders));
+  std::memcpy(section->name.data(), ".text", 5);
+  section->rva = kCodeImageCodeOffset;
+  section->virtual_size = std::max<u32>(0x200, static_cast<u32>(words.size() * 4));
+  section->flags = rex::filesystem::kPESectionMemoryExecute;
   auto* pdata_section = section + 1;
-  std::memcpy(pdata_section->Name, ".pdata", 6);
-  pdata_section->VirtualAddress = kCodeImagePDataOffset;
-  pdata_section->Misc.VirtualSize = 0x100;
+  std::memcpy(pdata_section->name.data(), ".pdata", 6);
+  pdata_section->rva = kCodeImagePDataOffset;
+  pdata_section->virtual_size = 0x100;
   if (!rdata.empty()) {
     auto* rdata_section = pdata_section + 1;
-    std::memcpy(rdata_section->Name, ".rdata", 6);
-    rdata_section->VirtualAddress = kCodeImageRDataOffset;
-    rdata_section->Misc.VirtualSize = std::max<u32>(0x100, static_cast<u32>(rdata.size() * 4));
+    std::memcpy(rdata_section->name.data(), ".rdata", 6);
+    rdata_section->rva = kCodeImageRDataOffset;
+    rdata_section->virtual_size = std::max<u32>(0x100, static_cast<u32>(rdata.size() * 4));
     u32 rdata_offset = kCodeImageRDataOffset;
     for (u32 word : rdata) {
       PutBE32(image, rdata_offset, word);

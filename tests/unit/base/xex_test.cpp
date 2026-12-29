@@ -17,7 +17,7 @@
 #include <rex/kernel/types/xex.h>
 
 #include "filesystem/xex_image.h"
-#include "pe/pe_image.h"
+#include "filesystem/pe_format.h"
 #include "xex_builder.h"
 
 namespace rex {
@@ -288,28 +288,28 @@ REX_TEST_CASE("XEX header delta patch gives the section digest of the updated he
 
 REX_TEST_CASE("PE headers parse from a decoded image", "[base][xex]") {
   std::vector<u8> image(0x2000, 0);
-  auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.data());
-  dos->e_magic = IMAGE_DOS_SIGNATURE;
-  dos->e_cblp = 0x90;
-  dos->e_lfanew = 0x80;
-  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(image.data() + 0x80);
-  nt->Signature = IMAGE_NT_SIGNATURE;
-  nt->FileHeader.Machine = IMAGE_FILE_MACHINE_POWERPCBE;
-  nt->FileHeader.NumberOfSections = 1;
-  nt->FileHeader.TimeDateStamp = 0x5F000000;
-  nt->FileHeader.SizeOfOptionalHeader = IMAGE_SIZEOF_NT_OPTIONAL_HEADER;
-  nt->FileHeader.Characteristics = IMAGE_FILE_32BIT_MACHINE;
-  nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
-  nt->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_XBOX;
-  nt->OptionalHeader.SizeOfHeaders = 0x1000;
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress = 0x1000;
-  nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size = 0x40;
-  auto* section = reinterpret_cast<IMAGE_SECTION_HEADER*>(image.data() + 0x80 + 24 +
-                                                          IMAGE_SIZEOF_NT_OPTIONAL_HEADER);
-  std::memcpy(section->Name, ".text\0\0\0", 8);
-  section->VirtualAddress = 0x1000;
-  section->Misc.VirtualSize = 0x200;
-  section->Characteristics = filesystem::kPESectionMemoryExecute;
+  namespace pe = rex::filesystem::pe;
+  auto* dos = reinterpret_cast<pe::DOSHeader*>(image.data());
+  dos->magic = pe::kDOSMagic;
+  dos->last_page_size = 0x90;
+  dos->pe_offset = 0x80;
+  auto* nt = reinterpret_cast<pe::PEHeaders*>(image.data() + 0x80);
+  nt->signature = pe::kPESignature;
+  nt->file.machine = pe::kMachinePowerPCBE;
+  nt->file.section_count = 1;
+  nt->file.time_date_stamp = 0x5F000000;
+  nt->file.optional_header_size = sizeof(pe::OptionalHeader32);
+  nt->file.flags = pe::kFileIs32Bit;
+  nt->optional.magic = pe::kOptionalHeader32Magic;
+  nt->optional.subsystem = pe::kSubsystemXbox;
+  nt->optional.headers_size = 0x1000;
+  nt->optional.directories[pe::kExceptionDirectory].rva = 0x1000;
+  nt->optional.directories[pe::kExceptionDirectory].size = 0x40;
+  auto* section = reinterpret_cast<pe::SectionHeader*>(image.data() + 0x80 + sizeof(pe::PEHeaders));
+  std::memcpy(section->name.data(), ".text\0\0\0", 8);
+  section->rva = 0x1000;
+  section->virtual_size = 0x200;
+  section->flags = filesystem::kPESectionMemoryExecute;
 
   auto info = filesystem::ParsePE(image);
   REQUIRE(info);
@@ -321,18 +321,18 @@ REX_TEST_CASE("PE headers parse from a decoded image", "[base][xex]") {
   CHECK(info->sections[0].address == 0x1000u);
   CHECK(info->header_size == 0x1000u);
 
-  nt->OptionalHeader.SizeOfHeaders = 0x4000;
+  nt->optional.headers_size = 0x4000;
   info = filesystem::ParsePE(image);
   REQUIRE(info);
   CHECK(info->header_size == 0x1000u);
 
-  nt->OptionalHeader.SizeOfHeaders = 0;
+  nt->optional.headers_size = 0;
   CHECK_FALSE(filesystem::ParsePE(image));
-  nt->OptionalHeader.SizeOfHeaders = 0x80;
+  nt->optional.headers_size = 0x80;
   CHECK_FALSE(filesystem::ParsePE(image));
-  nt->OptionalHeader.SizeOfHeaders = 0x1000;
+  nt->optional.headers_size = 0x1000;
 
-  nt->FileHeader.Machine = 0x14C;
+  nt->file.machine = 0x14C;
   CHECK_FALSE(filesystem::ParsePE(image));
 }
 

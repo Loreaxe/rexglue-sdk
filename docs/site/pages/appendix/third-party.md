@@ -38,7 +38,6 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | corrosion | submodule | [corrosion-rs/corrosion](https://github.com/corrosion-rs/corrosion) v0.4.3-144-gc4786e7 | MIT | build only, RexNet | none |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |
-| pe | vendored | `pe_image.h` as in Xenia | Microsoft, terms not stated | header only, compiled into `rexfilesystem` | none stated |
 | renderdoc | vendored | [baldurk/renderdoc](https://github.com/baldurk/renderdoc) `renderdoc_app.h`, API 1.0.1 | MIT, text in `docs/licenses` | Xenos graphics driver modules | attribution |
 | stb | vendored | [nothings/stb](https://github.com/nothings/stb) `stb_image.h` v2.29 | MIT OR Unlicense, text in `docs/licenses` | `rexbase`, `rexui` | none under the Unlicense |
 
@@ -71,7 +70,6 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
 - `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` includes the compiled shaders, and the text is in `docs/licenses/fxaa`.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
-- pe carries only the Microsoft copyright line of `pe_image.h`, with no terms.
 
 ## The PowerPC Decoder
 
