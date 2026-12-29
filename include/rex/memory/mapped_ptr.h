@@ -353,11 +353,12 @@ using GuestPtrT = rex::memory::MappedPtr<T>;
 namespace rex::memory::detail {
 
 /**
- * True on hosts whose MMU page is above 4 KiB, where a memory view cannot start at the physical
- * offset 0x1000 of the 0xE0000000 range. The view then maps physical memory from 0 and code adds
- * the offset. This is macOS on arm64, which has 16 KiB pages, and Linux on aarch64 when the
- * CMake option REX_PHYSICAL_OFFSET_IN_CODE is on. Windows maps the offset through placeholders,
- * which only need a page aligned offset, and every other host maps it with a 4 KiB page.
+ * True when the 0xE0000000 view maps physical memory from 0 and code adds the offset 0x1000 of
+ * that range. A host whose MMU page is above 4 KiB needs it, since a view cannot start at 0x1000
+ * there, and it works with 4 KiB pages too. This is macOS on arm64, which has 16 KiB pages, and
+ * Linux and Android on aarch64 unless the CMake option REX_PHYSICAL_OFFSET_IN_CODE is off. Windows
+ * maps the offset through placeholders, which only need a page aligned offset, and every other host
+ * maps it with a 4 KiB page.
  */
 #ifndef REX_PHYSICAL_OFFSET_IN_CODE
 #error "REX_PHYSICAL_OFFSET_IN_CODE is set by the CMake option of the same name"

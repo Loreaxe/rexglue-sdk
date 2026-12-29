@@ -144,14 +144,14 @@ See [Registers in Locals](codegen-pipeline.md#registers-in-locals) for the regis
 Guest memory is big endian, so every load and store swaps the bytes. Generated code reaches guest address `A` at host address `base + A`.
 
 !!! note "Addresses from 0xE0000000"
-    On the console, guest address `0xE0000000` is physical address `0x1000`. On a host whose memory page is larger than `0x1000` bytes, a memory view cannot start at physical address `0x1000`. The SDK then starts the view at physical address 0, and every generated access to `0xE0000000` or above adds `0x1000` through `REX_PHYS_HOST_OFFSET`.
+    On the console, guest address `0xE0000000` is physical address `0x1000`. On a host whose memory page is larger than `0x1000` bytes, a memory view cannot start at physical address `0x1000`. The SDK then starts the view at physical address 0, and every generated access to `0xE0000000` or above adds `0x1000` through `REX_PHYS_HOST_OFFSET`. The same works with smaller pages.
 
     | Host | Generated code adds the offset |
     |---|---|
     | Windows | No |
     | Linux on x86_64, macOS on x86_64 | No |
     | macOS on arm64 | Yes |
-    | Linux on aarch64 | Only when the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` is `ON` |
+    | Linux and Android on aarch64 | Yes, unless the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` is `OFF` |
 
     An access through `r1` never adds the offset, because every guest stack is below `0xE0000000`. `rex::base` exports the definition `REX_PHYSICAL_OFFSET_IN_CODE`, and a target that links `rex::sdk` gets the value the SDK was built with. See [Address Translation](../runtime/memory.md#address-translation).
 

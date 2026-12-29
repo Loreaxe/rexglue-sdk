@@ -279,11 +279,12 @@ bool GuestAddressSpace::Initialize() {
     REXSYS_ERROR("Unable to allocate the kernel pool page table.");
     return false;
   }
-  if ((system_page_size_ > 0x1000) != rex::memory::detail::kPhysicalOffsetInCode) {
+  // Adding the offset in code works with every page size, mapping it needs 4 KiB pages.
+  if (system_page_size_ > 0x1000 && !rex::memory::detail::kPhysicalOffsetInCode) {
     REXSYS_ERROR(
-        "The host page size is 0x{:X}, which does not match how this build applies the 0xE0000000 "
-        "view offset. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE {}.",
-        system_page_size_, system_page_size_ > 0x1000 ? "ON" : "OFF");
+        "The host page size is 0x{:X}, and this build maps the 0xE0000000 view offset, which needs "
+        "4 KiB pages. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE ON.",
+        system_page_size_);
     return false;
   }
   rex::memory::RemoveStaleFileMappings(kFileMappingPrefix);
@@ -509,12 +510,18 @@ int GuestAddressSpace::MapViewsMac() {
 
 int GuestAddressSpace::MapViews(u8* mapping_base) {
   REX_ASSERT(rex::CountOf(kViewRanges) == rex::CountOf(views_.all_views));
-  u64 page_mask = ~static_cast<u64>(system_page_size_ - 1);
+  // When code adds the 0x1000 of the 0xE0000000 view, the view starts at physical 0 with every host
+  // page size, also with 4 KiB pages that could map the offset.
+  constexpr u32 kInCodeOffsetAlignment = 0x4000;
+  const u32 offset_alignment = rex::memory::detail::kPhysicalOffsetInCode
+                                   ? std::max(system_page_size_, kInCodeOffsetAlignment)
+                                   : system_page_size_;
+  const u64 offset_mask = ~static_cast<u64>(offset_alignment - 1);
   for (size_t n = 0; n < rex::CountOf(kViewRanges); n++) {
     views_.all_views[n] = reinterpret_cast<u8*>(rex::memory::MapFileView(
         mapping_, mapping_base + kViewRanges[n].virtual_address_start,
         kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1,
-        rex::memory::PageAccess::kReadWrite, kViewRanges[n].target_address & page_mask));
+        rex::memory::PageAccess::kReadWrite, kViewRanges[n].target_address & offset_mask));
     if (!views_.all_views[n]) {
       UnmapViews();
       return 1;

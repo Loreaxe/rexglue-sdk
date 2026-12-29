@@ -410,9 +410,11 @@ REX_TEST_CASE("The 0xE0000000 view shows the physical bytes the 0xA0000000 view 
   CHECK(heap->Release(block));
 }
 
-REX_TEST_CASE("The offset is added in code exactly on hosts with pages above 4 KiB", "[kernel]") {
-  CHECK(rex::memory::detail::kPhysicalOffsetInCode == (rex::memory::GetPageSize() > 0x1000));
+REX_TEST_CASE("The offset is added in code on every host with pages above 4 KiB", "[kernel]") {
+  if (rex::memory::GetPageSize() > 0x1000) {
+    CHECK(rex::memory::detail::kPhysicalOffsetInCode);
+  }
   CHECK(rex::memory::detail::PhysicalHostOffset(0xE0000000u) ==
-        (rex::memory::GetPageSize() > 0x1000 ? 0x1000u : 0u));
+        (rex::memory::detail::kPhysicalOffsetInCode ? 0x1000u : 0u));
   CHECK(rex::memory::detail::PhysicalHostOffset(0xDFFFFFFFu) == 0u);
 }

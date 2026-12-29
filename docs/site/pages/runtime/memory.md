@@ -18,9 +18,9 @@ A guest address `A` maps to the host address `base + A`. `rex::memory::GuestPtr`
 
     A host can only map a view at a multiple of its MMU page size. Windows, Linux on x86_64 and macOS on x86_64 have 4 KiB pages, so the SDK maps the view at offset `0x1000` and recompiled code adds nothing. On Windows the SDK maps its views through placeholders, which accept an offset aligned to 4 KiB. A plain mapping there needs an offset aligned to 64 KiB.
 
-    A host with larger pages cannot start a view at offset `0x1000`. macOS on arm64 has 16 KiB pages. On those hosts the view starts at offset 0, and recompiled code adds `0x1000` to every address at or above `0xE0000000` through the `REX_PHYS_HOST_OFFSET` macro. Linux on aarch64 depends on the kernel page size, so the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` selects it. The option defaults to `ON` when the page size of the build host is above 4 KiB, and to `OFF` when cross compiling.
+    A host with larger pages cannot start a view at offset `0x1000`. macOS on arm64 has 16 KiB pages. On those hosts the view starts at offset 0, and recompiled code adds `0x1000` to every address at or above `0xE0000000` through the `REX_PHYS_HOST_OFFSET` macro. Linux and Android on aarch64 run with 4 KiB or larger pages, depending on the kernel. Adding the offset in code works with every page size, so the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` is `ON` there by default and one build runs on all of them. A build with the option `OFF` maps the offset and runs with 4 KiB pages only.
 
-    The choice is made when the SDK is built, and `rexbase` passes it to generated code as the compile definition `REX_PHYSICAL_OFFSET_IN_CODE`. When the page size of the host does not match the build, `TitleRuntime::Load` logs the page size and the option to change, and fails.
+    The choice is made when the SDK is built, and `rexbase` passes it to generated code as the compile definition `REX_PHYSICAL_OFFSET_IN_CODE`. When the host has pages above 4 KiB and the build maps the offset, `TitleRuntime::Load` logs the page size and the option to change, and fails.
 
 ## Address Map
 
