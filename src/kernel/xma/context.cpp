@@ -10,7 +10,10 @@
  */
 
 /*
- * Derived from https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
+ * The first version of this decoder, in Xenia in 2015, followed libav_wrapper/xma2dec.c of
+ * https://github.com/koolkdev/libertyv. That code has been replaced since. The codec, the packet
+ * parsing, the loops, the output buffer and the sample conversion are different, and what is left
+ * in common is the usual order of the FFmpeg calls.
  */
 
 #include <algorithm>
