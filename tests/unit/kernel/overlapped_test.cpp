@@ -11,11 +11,16 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <format>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include <rex/logging/logger.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/io.h>
@@ -70,6 +75,35 @@ REX_TEST_CASE("Complete derives the extended error and the length from a failure
     REQUIRE(c.Load32(overlapped + offsetof(XOVERLAPPED, extended_error)) ==
             rex::kernel::X_ERROR_NO_SUCH_USER);
   });
+}
+
+REX_TEST_CASE("Complete names an event that the title closed and still writes the result",
+              "[kernel]") {
+  KernelFixture fixture;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  u32 event = 0;
+  fixture.RunOnGuestThread([&event](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    event = c.Load32(handle_ptr);
+    REQUIRE(event != 0);
+    REQUIRE(c.Kernel("NtClose", {event}) == 0);
+    const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+    c.Store32(overlapped + offsetof(XOVERLAPPED, event), event);
+    StateOf(c.GetRuntime())
+        .GetOverlappedDispatcher()
+        .Complete(overlapped, {.result = rex::kernel::X_ERROR_SUCCESS, .length = 64});
+    CHECK(c.Load32(overlapped + offsetof(XOVERLAPPED, result)) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.Load32(overlapped + offsetof(XOVERLAPPED, length)) == 64);
+  });
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  const std::string wanted = std::format("event {:08X} no longer exists", event);
+  CHECK(std::ranges::count_if(messages, [&](const auto& message) {
+          return message.text.find(wanted) != std::string::npos;
+        }) == 1);
 }
 
 REX_TEST_CASE("CompleteDeferred writes an explicit length on a failure", "[kernel]") {

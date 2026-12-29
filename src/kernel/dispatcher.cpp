@@ -88,6 +88,7 @@ Dispatcher::~Dispatcher() {
 void Dispatcher::CompleteOverlappedEx(u32 overlapped, X_RESULT result, u32 extended_error,
                                       u32 length) {
   auto ptr = StateOf(runtime_).GetAddressSpace()->TranslateVirtual(overlapped);
+  X_HANDLE missing_event = 0;
   rex::kernel::PublishOverlapped([&] {
     XOverlappedSetExtendedError(ptr, extended_error);
     XOverlappedSetLength(ptr, length);
@@ -95,12 +96,18 @@ void Dispatcher::CompleteOverlappedEx(u32 overlapped, X_RESULT result, u32 exten
     X_HANDLE event_handle = XOverlappedGetEvent(ptr);
     if (event_handle) {
       auto ev = runtime_.GetObjectTable().Get<EventObject>(event_handle);
-      REX_ASSERT(static_cast<bool>(ev));
       if (ev) {
         ev->Set();
+      } else {
+        missing_event = event_handle;
       }
     }
   });
+  if (missing_event) {
+    // The title closed the event before the request ended. The result is still published.
+    REXSYS_WARN("Overlapped {:08X} completed, but its event {:08X} no longer exists", overlapped,
+                missing_event);
+  }
   if (XOverlappedGetCompletionRoutine(ptr)) {
     X_HANDLE thread_handle = XOverlappedGetContext(ptr);
     auto thread = runtime_.GetThreadRegistry().FindByHandle(thread_handle);
