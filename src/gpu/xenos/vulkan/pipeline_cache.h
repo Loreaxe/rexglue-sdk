@@ -37,6 +37,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/hash.h>
 #include <rex/platform.h>
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/host/shader_storage.h"
 #include "gpu/xenos/pipeline_creation_failure.h"
 #include <rex/platform/thread.h>
@@ -237,7 +238,8 @@ class VulkanPipelineCache {
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
-    std::atomic<bool> is_placeholder{false};
+    /** Pending while a creation thread has yet to create the pipeline. */
+    AsyncPipelineCreation creation;
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
     Pipeline() = default;
@@ -246,7 +248,7 @@ class VulkanPipelineCache {
     Pipeline(const Pipeline& other)
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          creation(other.creation),
           failure(other.failure) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
@@ -255,8 +257,7 @@ class VulkanPipelineCache {
       pipeline.store(other.pipeline.load(std::memory_order_acquire), std::memory_order_release);
       pipeline_layout.store(other.pipeline_layout.load(std::memory_order_acquire),
                             std::memory_order_release);
-      is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
-                           std::memory_order_release);
+      creation = other.creation;
       failure = other.failure;
       return *this;
     }
@@ -390,6 +391,9 @@ class VulkanPipelineCache {
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
 
+  /** Makes one pending pipeline ready for a draw that cannot be skipped. */
+  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
+
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
@@ -399,6 +403,8 @@ class VulkanPipelineCache {
                       PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;
