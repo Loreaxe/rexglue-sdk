@@ -9,7 +9,8 @@
  */
 
 /*
- * Parts of the translation wrappers are based on XenonRecomp.
+ * Earlier versions of this file had parts derived from UnleashedRecomp. Those parts have been
+ * rewritten.
  */
 
 #pragma once

@@ -9,7 +9,7 @@
  */
 
 /*
- * Parts of the PPCContext infrastructure are based on XenonRecomp and UnleashedRecomp.
+ * Parts of the PPCContext infrastructure are based on XenonRecomp.
  */
 
 #pragma once

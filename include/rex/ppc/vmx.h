@@ -9,7 +9,7 @@
  */
 
 /*
- * Parts of the SIMD patterns are based on XenonRecomp and UnleashedRecomp.
+ * Parts of the SIMD patterns are based on XenonRecomp.
  */
 
 #pragma once
