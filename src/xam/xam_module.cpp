@@ -57,10 +57,16 @@ std::span<const InterfaceType> XAMModule::GetServedInterfaces() const {
 Result<void> XAMModule::Connect(IInterfaceFactory& factory) {
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
-  return logger_->AddCategories(log::kXAMLog);
+  REX_TRY_VOID(logger_->AddCategories(log::kXAMLog));
+  if (auto added = settings_->Register(net_settings_); !added) {
+    logger_->RemoveCategories(log::kXAMLog);
+    return added;
+  }
+  return {};
 }
 
 void XAMModule::Disconnect() {
+  settings_->Unregister(net_settings_);
   logger_->RemoveCategories(log::kXAMLog);
   logger_ = nullptr;
   settings_ = nullptr;
@@ -87,6 +93,7 @@ Result<void> XAMModule::Init() {
   REX_TRY(found.content_title_folders,
           FindSetting<std::string>(*settings_, "kernel.content_title_folders"));
   REX_TRY(found.dlc_root, FindSetting<std::filesystem::path>(*settings_, "kernel.dlc_root"));
+  found.open_ports = &net_settings_.open_ports;
   g_settings = found;
   return {};
 }

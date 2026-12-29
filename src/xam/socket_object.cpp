@@ -26,6 +26,7 @@
 #include <rex/platform/socket.h>
 #include <rex/platform.h>
 #include "xam/socket_object.h"
+#include "xam/xam_module.h"
 
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/thread_registry.h>
@@ -170,6 +171,38 @@ bool WaitConnected(const SocketObject& sock) {
     }
   }
   return false;
+}
+
+/** Reports whether other machines may reach the ports the title opens. */
+bool ArePortsOpen() {
+  const Setting<bool>* open = GetXAMSettings().open_ports;
+  return open && open->Get();
+}
+
+bool IsLoopback(const sockaddr_in& host) {
+  return (ntohl(host.sin_addr.s_addr) >> 24) == 127;
+}
+
+/** Makes sure a stream socket listens on the loopback address only, and binds an unbound one. */
+bool KeepListenerLocal(const SocketObject& sock) {
+  sockaddr_in host{};
+  i32 host_len = sizeof(host);
+  if (sock.socket.GetLocalName(reinterpret_cast<sockaddr*>(&host), &host_len) == 0 &&
+      host.sin_port != 0) {
+    if (IsLoopback(host)) {
+      return true;
+    }
+#if REX_PLATFORM_WIN32
+    SetHostError(WSAEACCES);
+#else
+    SetHostError(EACCES);
+#endif
+    return false;
+  }
+  host = {};
+  host.sin_family = AF_INET;
+  host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return sock.socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host)) == 0;
 }
 
 sockaddr_in ToHost(const N_XSOCKADDR_IN& name) {
@@ -545,7 +578,10 @@ kernel::X_STATUS SocketObject::Bind(N_XSOCKADDR_IN* name, u32 name_len) const {
   if (name_len < sizeof(XSOCKADDR_IN) || name_len > kMaxSocketLength) {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
-  const sockaddr_in host = ToHost(*name);
+  sockaddr_in host = ToHost(*name);
+  if (!ArePortsOpen() && !IsLoopback(host)) {
+    host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  }
   int ret = socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -569,6 +605,9 @@ kernel::X_STATUS SocketObject::GetName(N_XSOCKADDR* name) const {
 }
 
 kernel::X_STATUS SocketObject::Listen(int backlog) const {
+  if (type == kXSockStream && !ArePortsOpen() && !KeepListenerLocal(*this)) {
+    return kernel::X_STATUS_UNSUCCESSFUL;
+  }
   int ret = socket.Listen(backlog);
   if (ret < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;

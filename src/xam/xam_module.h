@@ -22,6 +22,7 @@
 #include <rex/xam/title_lifecycle.h>
 
 #include "xam/categories.h"
+#include "xam/net_settings.h"
 #include "xam/xam_title_lifecycle.h"
 #include "xam/xam_bodies.h"
 
@@ -29,7 +30,7 @@ REXLOG_TABLE(kXAMLog, xam)
 
 namespace rex::xam {
 
-/** The kernel settings the XAM exports read. Each points into the kernel module. */
+/** The settings the XAM exports read. Each points into the kernel module or the XAM module. */
 struct XAMSettings {
   Setting<bool>* headless = nullptr;    /**< System dialogs return immediately without showing. */
   Setting<u32>* user_country = nullptr; /**< Console country code. */
@@ -37,6 +38,7 @@ struct XAMSettings {
   Setting<bool>* single_profile = nullptr; /**< The user root is the folder of the one profile. */
   Setting<std::string>* content_title_folders = nullptr; /**< TITLEID=Folder pairs. */
   Setting<std::filesystem::path>* dlc_root = nullptr;    /**< Extracted downloaded content. */
+  Setting<bool>* open_ports = nullptr; /**< Other machines can reach the ports of the title. */
 };
 
 /** Returns the settings the XAM exports read. */
@@ -59,6 +61,7 @@ class XAMModule final : public Module {
   XAMTitleLifecycle events_;
   XAMLanguage language_;
   XAMExports exports_;
+  NetSettings net_settings_;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
 };

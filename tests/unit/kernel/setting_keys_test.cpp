@@ -82,6 +82,7 @@ constexpr Expected kSettings[] = {
     {"kernel.content_title_folders", ""},
     {"kernel.dlc_root", ""},
     {"kernel.command_line", ""},
+    {"net.open_ports", "false"},
     {"log.level", "info"},
     {"log.flush_level", "warn"},
     {"log.flush_interval", "1"},

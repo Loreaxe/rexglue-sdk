@@ -396,6 +396,14 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
 
+### net
+
+This setting exists while the `rexxam` SDK module is connected. Declared by `NetSettings`, which `rexxam` adds to the registry in `Connect`.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `net.open_ports` | `bool` | `false` | not saved | Other machines can reach the ports that the game opens. When false, the game binds and listens on the loopback address only. |
+
 ### title
 
 These settings exist while the `rexkernel` SDK module is connected. Declared by `TitlePaths`, which `rexkernel` adds to the registry in `Connect`. Five of them have an older [command line option](#command-line-options).

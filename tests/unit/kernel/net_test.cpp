@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 #include <rex/kernel/object/object_table.h>
+#include <rex/settings_registry.h>
 
 #include <chrono>
 #include <future>
@@ -570,6 +571,60 @@ REX_TEST_CASE("net: listen on a datagram socket fails with WSAEOPNOTSUPP", "[ker
     BindAny(c, datagram);
     CHECK(LastErrorOf(c, "NetDll_listen", {0, datagram, 1}) == kWSAEOPNOTSUPP);
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+namespace {
+
+/** Returns the address the host bound a socket of the title to, in host byte order. */
+u32 HostAddressOf(Caller& c, u32 socket) {
+  auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(socket);
+  REQUIRE(pinned);
+  sockaddr_in name{};
+  i32 length = sizeof(name);
+  REQUIRE(pinned->socket.GetLocalName(reinterpret_cast<sockaddr*>(&name), &length) == 0);
+  return ntohl(name.sin_addr.s_addr);
+}
+
+u32 AnyAddress(Caller& c) {
+  const u32 name = c.Alloc(16);
+  c.Store32(name, 0x00020000);
+  c.Store32(name + 4, 0);
+  return name;
+}
+
+}  // namespace
+
+REX_TEST_CASE("net: the title binds and listens on the loopback address while its ports are closed",
+              "[kernel][net][ports]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(c.XAM("NetDll_bind", {0, datagram, AnyAddress(c), 16}) == 0);
+    CHECK(HostAddressOf(c, datagram) == kLoopback);
+    const u32 unbound = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(c.XAM("NetDll_listen", {0, unbound, 1}) == 0);
+    CHECK(HostAddressOf(c, unbound) == kLoopback);
+    CHECK(c.XAM("NetDll_closesocket", {0, unbound}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: net.open_ports opens the ports of the title, and closing it stops a listen",
+              "[kernel][net][ports]") {
+  KernelFixture fixture;
+  REQUIRE(REX_SETTINGS().SetText("net.open_ports", "true"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 stream = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(c.XAM("NetDll_bind", {0, stream, AnyAddress(c), 16}) == 0);
+    CHECK(HostAddressOf(c, stream) == 0);
+    CHECK(REX_SETTINGS().SetText("net.open_ports", "false"));
+    CHECK(LastErrorOf(c, "NetDll_listen", {0, stream, 1}) == 0x271D);
+    CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }
