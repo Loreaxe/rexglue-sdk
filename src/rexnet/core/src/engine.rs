@@ -841,6 +841,11 @@ const MAX_ESTABLISHED_OUTGOING: u32 = 160;
 /// the players already let in, so without their places a well-connected node
 /// refuses every newcomer, who is a stranger until it identifies.
 const MAX_ESTABLISHED_INCOMING: u32 = SHARD_PLACES as u32 + 64;
+/// One connection to a peer is all we need, and the limit stops a peer that opens
+/// many. More than we dial at once ourselves, though: with 2, two players who dialled
+/// each other on two addresses each held their own and refused the other's, which
+/// left none.
+const MAX_ESTABLISHED_PER_PEER: u32 = 4;
 
 /// Messages from the per-stream pump tasks back into the engine.
 ///
@@ -1129,7 +1134,7 @@ struct Behaviour {
     stream: crate::stream::Behaviour,
     /// Ambient shard broadcast (§17.3.4). Deliberately gossip rather than a
     /// mesh of direct links: 255 peers fully connected is ~32k connections.
-    gossipsub: gossipsub::Behaviour,
+    gossipsub: crate::gossip::Behaviour,
 }
 
 /// Connected peers whose identify shows they are not RexNet nodes. Shared with
@@ -1167,6 +1172,12 @@ fn rexnet_relay_config(strangers: RelayStrangers) -> relay::Config {
     config
 }
 
+/// How long the engine may take to close its connections when it stops.
+const GOODBYE_MAX: Duration = Duration::from_millis(300);
+/// How long the caller waits for the engine to stop: the above, and time to write the
+/// address book.
+pub(crate) const SHUTDOWN_MAX: Duration = Duration::from_millis(1000);
+
 /// How long a connection nothing uses is kept.
 const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -1184,9 +1195,7 @@ fn build_behaviour(
             connection_limits::ConnectionLimits::default()
                 .with_max_established_outgoing(Some(MAX_ESTABLISHED_OUTGOING))
                 .with_max_established_incoming(Some(MAX_ESTABLISHED_INCOMING))
-                // One connection per peer is all we ever need, and it
-                // stops a peer opening many in parallel.
-                .with_max_established_per_peer(Some(2)),
+                .with_max_established_per_peer(Some(MAX_ESTABLISHED_PER_PEER)),
         ),
         identify: identify::Behaviour::new(
             identify::Config::new("rexnet/0.1.0".into(), key.public())
@@ -1271,11 +1280,13 @@ fn build_behaviour(
             request_response::Config::default(),
         ),
         stream: crate::stream::Behaviour::new(),
-        gossipsub: gossipsub::Behaviour::new(
-            gossipsub::MessageAuthenticity::Signed(key.clone()),
-            gossipsub::Config::default(),
-        )
-        .map_err(|err| err.to_string())?,
+        gossipsub: crate::gossip::Behaviour::new(
+            gossipsub::Behaviour::new(
+                gossipsub::MessageAuthenticity::Signed(key.clone()),
+                gossipsub::Config::default(),
+            )
+            .map_err(|err| err.to_string())?,
+        ),
     })
 }
 
@@ -1906,7 +1917,24 @@ impl Engine {
                 }
             }
         }
+        self.say_goodbye().await;
         tracing::info!("rexnet engine down");
+    }
+
+    /// Close our connections before the engine goes. TCP does that by itself; a QUIC
+    /// connection that is only dropped stands at the other end until it times out,
+    /// and a player who starts the game again meanwhile is not taken for a new one.
+    async fn say_goodbye(&mut self) {
+        let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+        for peer in peers {
+            let _ = self.swarm.disconnect_peer_id(peer);
+        }
+        let _ = tokio::time::timeout(GOODBYE_MAX, async {
+            while self.swarm.connected_peers().next().is_some() {
+                self.swarm.select_next_some().await;
+            }
+        })
+        .await;
     }
 
     /// Record (or clear) a peer's relay role, announcing only real changes.
@@ -4605,6 +4633,10 @@ impl Engine {
                 // at info instead.
                 tracing::debug!(%peer_id, endpoint = %endpoint.get_remote_address(), "connected");
                 self.remember_peer_routes(peer_id, reconnect_address(&endpoint));
+                if num_established.get() > 1 && self.shard_member_peers.contains(&peer_id) {
+                    // Perhaps a member who came back before we missed them.
+                    self.greet();
+                }
                 if num_established.get() == 1 {
                     let wanted = self.wanted_peers.remove(&peer_id);
                     self.connected.insert(peer_id);
@@ -4687,6 +4719,10 @@ impl Engine {
                 peer_id, connection_id, endpoint, num_established, cause, ..
             } => {
                 self.inbound.remove(&connection_id);
+                if num_established > 0 && self.shard_member_peers.contains(&peer_id) {
+                    // It may have taken our last beat with it.
+                    self.greet();
+                }
                 if num_established == 0 {
                     self.member_dials.remove(&peer_id);
                     // Only worth a line if we ever cared about this peer.

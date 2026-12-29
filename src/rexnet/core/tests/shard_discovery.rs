@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
 use libp2p::{Multiaddr, PeerId};
 use rexnet_core::engine::{self, Command, EngineConfig, EngineHandles, Event};
 use rexnet_core::shard;
@@ -30,6 +31,15 @@ struct Node {
 
 impl Node {
     async fn start(dir: &Path, key: Keypair, title_id: u32) -> Self {
+        Self::start_with(dir, key, title_id, false).await
+    }
+
+    /// Without mDNS and the DHT the only links are those the test makes.
+    async fn start_alone(dir: &Path, key: Keypair, title_id: u32) -> Self {
+        Self::start_with(dir, key, title_id, true).await
+    }
+
+    async fn start_with(dir: &Path, key: Keypair, title_id: u32, loopback_only: bool) -> Self {
         let config = EngineConfig {
             data_dir: dir.to_path_buf(),
             title_id,
@@ -39,7 +49,7 @@ impl Node {
             game_port: 0,
             relays: Vec::new(),
             force_tunnel: true,
-            loopback_only: false,
+            loopback_only,
         };
         let handles = engine::spawn(key, config).await.expect("engine start");
         Self { handles, heard: HashSet::new() }
@@ -69,13 +79,21 @@ impl Node {
         &self.heard
     }
 
-    async fn dial(&self, to: &Node) {
+    async fn addrs(&self) -> Vec<Multiaddr> {
         let (tx, rx) = oneshot::channel();
-        to.send(Command::LocalAddrs { reply: tx });
+        self.send(Command::LocalAddrs { reply: tx });
         let addrs: Vec<Multiaddr> = rx.await.unwrap_or_default();
         assert!(!addrs.is_empty(), "a node never reported a listen address");
-        let addr = addrs[0].clone().with(libp2p::multiaddr::Protocol::P2p(to.handles.peer_id));
+        addrs
+    }
+
+    fn dial_addr(&self, to: PeerId, addr: &Multiaddr) {
+        let addr = addr.clone().with(Protocol::P2p(to));
         self.send(Command::ConnectManual { multiaddr: addr.to_string() });
+    }
+
+    async fn dial(&self, to: &Node) {
+        self.dial_addr(to.handles.peer_id, &to.addrs().await[0]);
     }
 }
 
@@ -128,6 +146,92 @@ async fn a_returning_player_finds_the_shard_from_the_address_book() {
     let took = wait(40, || !again.heard().is_empty()).await.expect("the address book led nowhere");
     println!("returning player heard the shard after {took:?}");
     assert!(took < Duration::from_secs(3), "a returning player waited {took:?}");
+}
+
+/// Both dial at once, on every address: several connections stand for a moment and
+/// all but one or two close again. What the closing ones carried must not be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn players_who_dial_each_other_at_once_hear_each_other() {
+    const TITLE: u32 = 0x7E57_0104;
+    const PAIRS: usize = 40;
+    let mut pairs = Vec::new();
+    for n in 0..PAIRS {
+        let a = Node::start_alone(&dir(&format!("once-a{n}")), Keypair::generate_ed25519(), TITLE).await;
+        let b = Node::start_alone(&dir(&format!("once-b{n}")), Keypair::generate_ed25519(), TITLE).await;
+        a.enable();
+        b.enable();
+        pairs.push((a, b));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (a, b) in &pairs {
+        let (to_a, to_b) = (a.addrs().await, b.addrs().await);
+        for (at_a, at_b) in to_a.iter().zip(&to_b) {
+            a.dial_addr(b.handles.peer_id, at_b);
+            b.dial_addr(a.handles.peer_id, at_a);
+        }
+    }
+    let took = wait(15, || pairs.iter_mut().all(|(a, b)| !a.heard().is_empty() && !b.heard().is_empty())).await;
+    let deaf = pairs.iter_mut().filter_map(|(a, b)| (a.heard().is_empty() || b.heard().is_empty()).then_some(())).count();
+    println!("{deaf} of {PAIRS} pairs stayed deaf; everyone heard after {took:?}");
+    assert_eq!(deaf, 0, "pairs that are connected and do not hear each other");
+}
+
+/// How a game ends, in the tests below.
+enum End {
+    /// The process is gone and nobody was told.
+    Crash,
+    /// `rexnet_shutdown`.
+    Quit,
+}
+
+/// A player meets another over QUIC, leaves and starts again at once. How long until
+/// they hear the shard again?
+fn leave_and_return(name: &str, title_id: u32, end: End) -> Option<Duration> {
+    let runtime = || tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let ours = runtime();
+    let (dir_a, key) = (dir(&format!("{name}-a")), Keypair::generate_ed25519());
+    let (b, quic) = ours.block_on(async {
+        let b = Node::start_alone(&dir(&format!("{name}-b")), Keypair::generate_ed25519(), title_id).await;
+        b.enable();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let quic = b.addrs().await.into_iter().find(|a| a.iter().any(|p| p == Protocol::QuicV1));
+        (b, quic.expect("no QUIC address"))
+    });
+    let play = |limit| {
+        let (dir_a, key, quic, to) = (dir_a.clone(), key.clone(), quic.clone(), b.handles.peer_id);
+        async move {
+            let mut a = Node::start_alone(&dir_a, key, title_id).await;
+            a.enable();
+            a.dial_addr(to, &quic);
+            (wait(limit, || !a.heard().is_empty()).await, a)
+        }
+    };
+    let theirs = runtime();
+    let (met, node) = theirs.block_on(play(20));
+    met.expect("the pair never met");
+    if let End::Quit = end {
+        node.send(Command::Shutdown);
+        theirs.block_on(node.handles.cmd_tx.closed());
+    }
+    // Dropping the node would shut it down.
+    std::mem::forget(node);
+    theirs.shutdown_background();
+    let (took, _node) = ours.block_on(play(60));
+    println!("{name}: back, heard the shard after {took:?}");
+    took
+}
+
+/// To the others the old connection stands until it times out after 10 s.
+#[test]
+fn a_player_back_from_a_crash_hears_the_shard() {
+    let took = leave_and_return("crash", 0x7E57_0105, End::Crash);
+    assert!(took.is_some_and(|t| t < Duration::from_secs(15)), "waited {took:?}");
+}
+
+#[test]
+fn a_player_who_quit_hears_the_shard_at_once_when_back() {
+    let took = leave_and_return("quit", 0x7E57_0106, End::Quit);
+    assert!(took.is_some_and(|t| t < Duration::from_secs(4)), "waited {took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

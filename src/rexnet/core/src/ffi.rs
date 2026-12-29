@@ -635,7 +635,11 @@ pub unsafe extern "C" fn rexnet_shutdown(handle: *mut RexNetHandle) {
         }
         let handle = Box::from_raw(handle);
         let _ = handle.cmd_tx.send(Command::Shutdown);
-        // Dropping the runtime joins its worker threads.
+        // Dropping the runtime ends every task where it stands, so the engine gets to
+        // write its address book and to say goodbye first. It closes the channel then.
+        let _ = handle.runtime.block_on(async {
+            tokio::time::timeout(engine::SHUTDOWN_MAX, handle.cmd_tx.closed()).await
+        });
     }));
 }
 

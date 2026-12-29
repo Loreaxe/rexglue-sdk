@@ -26,6 +26,7 @@ pub mod engine;
 pub mod ffi;
 pub mod friends;
 pub mod game_plane;
+mod gossip;
 pub mod identity;
 pub mod knock;
 pub mod loopback;
