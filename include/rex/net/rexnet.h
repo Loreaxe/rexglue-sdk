@@ -244,8 +244,8 @@ class REX_XAM_API RexNet {
   void ReserveStreamPort(uint16_t port, StreamHandlers handlers);
   void ReleaseStreamPort(uint16_t port);
 
-  /// Told of every datagram a guest socket took. For a host that watches
-  /// whether the title's own traffic flows. Runs on the pump thread.
+  /// Told of every datagram for the title before a guest socket takes it. For
+  /// a host that watches whom the title talks to. Runs on the pump thread.
   using DatagramObserver =
       std::function<void(uint32_t src_vip, uint16_t src_port, uint16_t dst_port)>;
   void SetDatagramObserver(DatagramObserver observer);
@@ -258,6 +258,10 @@ class REX_XAM_API RexNet {
   /// left alive at process exit is deliberately leaked (joining the tokio
   /// runtime during static destruction is deadlock-prone).
   static RexNet* InitializeShared(const RexNetOptions& options);
+  /// Called with each new shared instance on the thread that started it,
+  /// before anything reaches a guest socket. The place for a host to reserve
+  /// its ports. Set it before the title runs; empty = none.
+  static void SetStartHandler(std::function<void(RexNet&)> handler);
   static RexNet* shared();
   static void DestroyShared();
 
@@ -520,6 +524,9 @@ class REX_XAM_API RexNet {
   uint32_t PeerRttMs(uint32_t virtual_ip) const;
 
   const RexNetPeerId& local_peer_id() const { return local_peer_id_; }
+  /// The name the title signs its player in with: the pseudonym, which every
+  /// other player derives from the peer id too.
+  std::string profile_name() const;
   /// Snapshot of our confirmed directly dialable public endpoints
   /// (`host:port`), for the overlay to show and the player to share.
   std::vector<std::string> PublicEndpoints() const {

@@ -415,10 +415,10 @@ These settings exist while the `rexxam` SDK module is connected, in an SDK built
 | `rexnet.bootstrap` | `string` | `"amino"` |  | First contacts of the peer search: `amino` for the public IPFS set, `none`, or multiaddrs separated by commas. |
 | `rexnet.syslink` | `bool` | `false` |  | Carry System Link over RexNet instead of the local network. |
 | `rexnet.force_tunnel` | `bool` | `false` | not saved, debug only | Skip the direct connection and send game traffic over the control connection. |
-| `rexnet.listen_port` | `u32` | `0` | 0 to 65535 | Port of the control connection, 0 for any free one. |
-| `rexnet.game_port` | `u32` | `0` | 0 to 65535 | UDP port of the game traffic, 0 for any free one. |
+| `rexnet.listen_port` | `u32` | `0` |  | Port of the control connection from 0 to 65535, 0 for any free one. |
+| `rexnet.game_port` | `u32` | `0` |  | UDP port of the game traffic from 0 to 65535, 0 for any free one. |
 | `rexnet.connect` | `string` | `""` |  | Players to connect to when the network starts, as `host:port` or multiaddrs separated by commas. |
-| `rexnet.idle_wait_ms` | `u32` | `0` | 0 to 1000, debug only | Longest sleep of the network threads while nothing happens in milliseconds, 0 for the default. |
+| `rexnet.idle_wait_ms` | `u32` | `0` | debug only | Longest sleep of the network threads while nothing happens, from 0 to 1000 milliseconds, 0 for the default. |
 
 ### title
 

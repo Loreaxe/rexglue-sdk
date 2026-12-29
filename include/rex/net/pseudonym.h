@@ -31,6 +31,7 @@
 #include <string>
 
 #include <rex/net/rexnet_ffi.h>
+#include <rex/platform.h>
 
 namespace rex::net {
 
@@ -51,11 +52,11 @@ inline constexpr const char* kPseudonymDomain = "rexnet-pseudonym-v1";
 uint64_t PseudonymHash(const RexNetPeerId& peer);
 
 /// "Curious Cat". Stable for a given peer id, identical on every observer.
-std::string Pseudonym(const RexNetPeerId& peer);
+REX_XAM_API std::string Pseudonym(const RexNetPeerId& peer);
 
 /// As Pseudonym(), plus a numeric discriminator ("Curious Cat 2") when two
 /// peers in view collide. `index` is the collision ordinal: 0 yields the bare
 /// name, so the first holder is never decorated.
-std::string PseudonymWithDiscriminator(const RexNetPeerId& peer, uint32_t index);
+REX_XAM_API std::string PseudonymWithDiscriminator(const RexNetPeerId& peer, uint32_t index);
 
 }  // namespace rex::net

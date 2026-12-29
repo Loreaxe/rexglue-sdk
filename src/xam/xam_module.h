@@ -41,6 +41,8 @@ struct XAMSettings {
   Setting<bool>* single_profile = nullptr; /**< The user root is the folder of the one profile. */
   Setting<std::string>* content_title_folders = nullptr; /**< TITLEID=Folder pairs. */
   Setting<std::filesystem::path>* dlc_root = nullptr;    /**< Extracted downloaded content. */
+  Setting<std::filesystem::path>* metadata_root = nullptr; /**< Metadata of the title. */
+  Setting<std::filesystem::path>* game_root = nullptr;     /**< The game files. */
   Setting<bool>* open_ports = nullptr; /**< Other machines can reach the ports of the title. */
 };
 

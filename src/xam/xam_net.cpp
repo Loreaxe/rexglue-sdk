@@ -43,9 +43,15 @@
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/heap.h>
 #include "xam/argument_check.h"
+#include "xam/net_session.h"
+#include "xam/rexnet_glue.h"
 #include "xam/stub_log.h"
 #include "xam/xam_bodies.h"
 #include "xam/xam_state.h"
+
+#if REXGLUE_ENABLE_REXNET
+#include <rex/net/rexnet.h>
+#endif
 
 #if REX_PLATFORM_WIN32
 // Must be included last, it expects windows.h to be included before it.
@@ -247,11 +253,17 @@ u32 NetDll_XNetStartup_entry([[maybe_unused]] u32 caller, GuestPtrT<XNetStartupP
     REX_ASSERT(params->cfgSizeOfStruct == sizeof(XNetStartupParams));
     std::memcpy(CurrentXAM().GetNetStartupParams().data(), params, sizeof(XNetStartupParams));
   }
+#if REXGLUE_ENABLE_REXNET
+  StartRexNet();
+#endif
 
   return 0;
 }
 
 u32 NetDll_XNetCleanup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid params) {
+#if REXGLUE_ENABLE_REXNET
+  StopRexNet();
+#endif
   return 0;
 }
 
@@ -720,7 +732,35 @@ struct XnAddrStatus {
   static const u32 kXNetGetXNAddrTroubleshoot = 0x00008000;
 };
 
+#if REXGLUE_ENABLE_REXNET
+namespace {
+
+void StoreXnAddr(XNADDR* out, u32 address, const RexNetPeerId& peer) {
+  static_assert(sizeof(XNADDR) == 36);
+  net::RexNet::FillGuestXnAddr(reinterpret_cast<u8*>(out), address, peer);
+}
+
+/**
+ * Reports whether an address is this console. The address moves when the player joins a shard, and
+ * a title may still hold the one from before.
+ */
+bool IsOwnAddress(const net::RexNet& rexnet, u32 address) {
+  return address == net::RexNet::kLocalVip || address == rexnet.local_vip();
+}
+
+}  // namespace
+#endif
+
 u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
+#if REXGLUE_ENABLE_REXNET
+  if (auto* rexnet = net::RexNet::shared()) {
+    StoreXnAddr(addr_ptr, rexnet->local_vip(), rexnet->local_peer_id());
+    // A title that looks for a cable finds one, since the virtual adapter is always plugged in.
+    return XnAddrStatus::kXNetGetXNAddrEthernet | XnAddrStatus::kXNetGetXNAddrStatic |
+           XnAddrStatus::kXNetGetXNAddrGateway | XnAddrStatus::kXNetGetXNAddrDNS |
+           XnAddrStatus::kXNetGetXNAddrOnline;
+  }
+#endif
   addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
   addr_ptr->inaOnline.s_addr = 0;
   addr_ptr->wPortOnline = 0;
@@ -739,10 +779,27 @@ u32 NetDll_XNetGetDebugXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
   return XnAddrStatus::kXNetGetXNAddrNone;
 }
 
+/**
+ * Gives the ID of the console behind an address, which titles use to tell the players apart.
+ *
+ * @param addr_ptr The address of the player.
+ * @param id_ptr Receives the ID.
+ * @return 0, or 1 when the title is not signed in online.
+ */
 u32 NetDll_XNetXnAddrToMachineId_entry([[maybe_unused]] u32 caller,
                                        [[maybe_unused]] GuestPtrT<XNADDR> addr_ptr,
-                                       [[maybe_unused]] MappedU32 id_ptr) {
-  // Non zero means the title is not signed in to Live.
+                                       [[maybe_unused]] MappedU64 id_ptr) {
+#if REXGLUE_ENABLE_REXNET
+  if (addr_ptr && id_ptr && net::RexNet::shared()) {
+    // The identity of the player folded to 56 bits, below the byte that marks a console.
+    u64 id = 0;
+    for (const u8 byte : addr_ptr->abOnline) {
+      id = id * 131 + byte;
+    }
+    *id_ptr = 0xFA00000000000000 | (id & 0x00FFFFFFFFFFFFFF);
+    return 0;
+  }
+#endif
   return 1;
 }
 
@@ -756,6 +813,30 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
   if (!xn_addr || !in_addr) {
     return 1;
   }
+#if REXGLUE_ENABLE_REXNET
+  if (auto* rexnet = net::RexNet::shared()) {
+    u8 own_key[20];
+    net::RexNet::OnlineKey(rexnet->local_peer_id(), own_key);
+    u32 found = 0;
+    if (std::memcmp(xn_addr->abOnline, own_key, sizeof(own_key)) == 0) {
+      found = rexnet->local_vip();
+    } else if (const auto peer = rexnet->VipFromOnlineKey(xn_addr->abOnline)) {
+      found = *peer;
+    }
+    if (found == 0) {
+      REXXAM_WARN("XNetXnAddrToInAddr: the player is not known yet");
+      return 1;
+    }
+    const be_u32 stored = found;
+    std::memcpy(in_addr.GetHostPtr(), &stored, sizeof(stored));
+    // The title is about to talk to this player. Some never call XNetConnect, so the connection
+    // starts here. Starting it again does nothing.
+    if (!IsOwnAddress(*rexnet, found)) {
+      rexnet->Connect(found);
+    }
+    return 0;
+  }
+#endif
   u32 addr = 0;
   std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
   if (!addr) {
@@ -765,15 +846,154 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
   return addr ? 0 : 1;
 }
 
-u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller,
-                                    [[maybe_unused]] MappedVoid in_addr,
+/**
+ * Gives the player behind an address of the virtual network.
+ *
+ * @param in_addr The address, by value.
+ * @param xn_addr Receives the player.
+ * @param xid Optional, receives the session whose key the title registered.
+ * @return 0, or 1 for an unknown address.
+ */
+u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr,
                                     [[maybe_unused]] GuestPtrT<XNADDR> xn_addr,
                                     [[maybe_unused]] MappedVoid xid) {
+#if REXGLUE_ENABLE_REXNET
+  auto* rexnet = net::RexNet::shared();
+  if (!rexnet || !xn_addr) {
+    return 1;
+  }
+  if (xid) {
+    // Zeros would tell a title that its own session does not exist.
+    const auto session =
+        CurrentXAM().GetNetSession().GetRegistered().value_or(NetSession::SessionID{});
+    std::memcpy(xid.GetHostPtr(), session.data(), session.size());
+  }
+  // System Link asks for the broadcast address before it knows any player.
+  const bool broadcast = (in_addr & 0xFF) == 0xFF;
+  if (broadcast || IsOwnAddress(*rexnet, in_addr)) {
+    StoreXnAddr(xn_addr, in_addr, rexnet->local_peer_id());
+    return 0;
+  }
+  if (const auto peer = rexnet->PeerFromVip(in_addr)) {
+    StoreXnAddr(xn_addr, in_addr, *peer);
+    return 0;
+  }
+#endif
   return 1;
 }
 
-u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 port) {
+u32 NetDll_XNetUnregisterInAddr_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr) {
+  return 0;
+}
+
+/** The values of XNetGetConnectStatus. */
+struct XNetConnectStatus {
+  static const u32 kIdle = 0;
+  static const u32 kPending = 1;
+  static const u32 kConnected = 2;
+  static const u32 kLost = 3;
+};
+
+/** Starts the connection to a player. Titles send only once XNetGetConnectStatus calls it up. */
+u32 NetDll_XNetConnect_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr) {
+#if REXGLUE_ENABLE_REXNET
+  if (auto* rexnet = net::RexNet::shared()) {
+    if (in_addr == INADDR_LOOPBACK || IsOwnAddress(*rexnet, in_addr)) {
+      return 0;
+    }
+    const bool started = rexnet->Connect(in_addr);
+    REXXAM_INFO("XNetConnect to 10.77.{}.{}, {}", (in_addr >> 8) & 0xFF, in_addr & 0xFF,
+                started ? "started" : "unknown player");
+    return started ? 0 : 1;
+  }
+#endif
   return 1;
+}
+
+u32 NetDll_XNetGetConnectStatus_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr) {
+#if REXGLUE_ENABLE_REXNET
+  if (auto* rexnet = net::RexNet::shared()) {
+    if (in_addr == INADDR_LOOPBACK || IsOwnAddress(*rexnet, in_addr)) {
+      return XNetConnectStatus::kConnected;
+    }
+    auto status = rexnet->GetConnectStatus(in_addr);
+    // The player who is joined never calls XNetConnect for the one who joins, and does not answer
+    // while this says idle.
+    if (status == net::ConnectStatus::kIdle && rexnet->Connect(in_addr)) {
+      status = rexnet->GetConnectStatus(in_addr);
+    }
+    return static_cast<u32>(status);
+  }
+#endif
+  return XNetConnectStatus::kLost;
+}
+
+/**
+ * Makes a session ID and its key.
+ *
+ * The traffic between players is encrypted below the title, so the key is only a name.
+ *
+ * @param xnkid Receives the 8 bytes of the ID.
+ * @param xnkey Receives the 16 bytes of the key.
+ * @return 0.
+ */
+u32 NetDll_XNetCreateKey_entry([[maybe_unused]] u32 caller, MappedVoid xnkid, MappedVoid xnkey) {
+  // The first byte tells the kinds of session apart. A title that set a System Link port runs
+  // System Link.
+  constexpr u8 kSystemLinkSession = 0x00;
+  constexpr u8 kOnlineSession = 0xAE;
+  std::random_device random;
+  auto fill = [&random](MappedVoid out, size_t size) {
+    std::vector<u8> bytes(size);
+    std::ranges::generate(bytes, [&random] { return static_cast<u8>(random()); });
+    std::memcpy(out.GetHostPtr(), bytes.data(), size);
+  };
+  if (xnkid) {
+    fill(xnkid, 8);
+    const bool system_link =
+        CurrentXAM().GetNetSession().system_link_port.load(std::memory_order_relaxed) != 0;
+    const u8 kind = system_link ? kSystemLinkSession : kOnlineSession;
+    std::memcpy(xnkid.GetHostPtr(), &kind, sizeof(kind));
+  }
+  if (xnkey) {
+    fill(xnkey, 16);
+  }
+  return 0;
+}
+
+u32 NetDll_XNetRegisterKey_entry([[maybe_unused]] u32 caller, MappedVoid xnkid,
+                                 [[maybe_unused]] MappedVoid xnkey) {
+  if (xnkid) {
+    NetSession::SessionID id;
+    std::memcpy(id.data(), xnkid.GetHostPtr(), id.size());
+    CurrentXAM().GetNetSession().SetRegistered(id);
+  }
+  return 0;
+}
+
+u32 NetDll_XNetUnregisterKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid xnkid) {
+  return 0;
+}
+
+/**
+ * Keeps the port the title looks for players on the local network with.
+ *
+ * @param port The port in any byte order. XNetGetSystemLinkPort returns the same value.
+ * @return 0. Titles take another value as no System Link.
+ */
+u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, u32 port) {
+  CurrentXAM().GetNetSession().system_link_port.store(port, std::memory_order_relaxed);
+  return 0;
+}
+
+u32 NetDll_XNetGetSystemLinkPort_entry([[maybe_unused]] u32 caller) {
+  return CurrentXAM().GetNetSession().system_link_port.load(std::memory_order_relaxed);
+}
+
+/** Reports that no player nearby has another network version. */
+u32 NetDll_XNetGetBroadcastVersionStatus_entry([[maybe_unused]] u32 caller,
+                                               [[maybe_unused]] u32 reset) {
+  return 0;
 }
 
 struct XEthernetStatus {
@@ -785,6 +1005,12 @@ struct XEthernetStatus {
 };
 
 u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
+#if REXGLUE_ENABLE_REXNET
+  if (net::RexNet::shared()) {
+    return XEthernetStatus::kXNetEthernetLinkActive | XEthernetStatus::kXNetEthernetLink100Mbps |
+           XEthernetStatus::kXNetEthernetLinkFullDuplex;
+  }
+#endif
   return 0;
 }
 
@@ -841,7 +1067,83 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
 u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id,
                                [[maybe_unused]] MappedVoid data, [[maybe_unused]] u32 data_size,
                                [[maybe_unused]] u32 r7, [[maybe_unused]] u32 flags) {
+#if REXGLUE_ENABLE_REXNET
+  if (net::RexNet::shared()) {
+    // A host listens for the probes of others here. RexNet measures by itself.
+    return 0;
+  }
+#endif
   return kernel::X_ERROR_FUNCTION_FAILED;
+}
+
+/**
+ * Measures the connections to players. The result is complete when this returns.
+ *
+ * @param cxna The number of players in apxna.
+ * @param apxna Guest pointers to the addresses of players.
+ * @param cina The number of addresses in aina.
+ * @param aina More addresses.
+ * @param probe_count The number of probes, 0 for the default.
+ * @param bits_per_sec The bandwidth to probe with, 0 for the default.
+ * @param event_handle Optional event that is set.
+ * @param pqos Receives the guest address of the result, which XNetQosRelease frees.
+ * @return 0, or an error while there is no network.
+ */
+u32 NetDll_XNetQosLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 cxna,
+                               [[maybe_unused]] MappedU32 apxna,
+                               [[maybe_unused]] MappedVoid apxnkid,
+                               [[maybe_unused]] MappedVoid apxnkey, [[maybe_unused]] u32 cina,
+                               [[maybe_unused]] MappedU32 aina,
+                               [[maybe_unused]] MappedVoid service_ids,
+                               [[maybe_unused]] u32 probe_count, [[maybe_unused]] u32 bits_per_sec,
+                               [[maybe_unused]] u32 flags, [[maybe_unused]] u32 event_handle,
+                               [[maybe_unused]] MappedU32 pqos) {
+#if REXGLUE_ENABLE_REXNET
+  auto* rexnet = net::RexNet::shared();
+  constexpr u32 kMaxTargets = 1024;
+  if (!rexnet || cxna > kMaxTargets || cina > kMaxTargets) {
+    return kernel::X_ERROR_FUNCTION_FAILED;
+  }
+  // Shown until the first measurement is back. 0 ms would claim a perfect connection.
+  constexpr u16 kUnmeasuredMinimum = 30;
+  constexpr u16 kUnmeasuredMedian = 50;
+  constexpr u8 kComplete = 0x01;
+  constexpr u8 kContacted = 0x02;
+  if (pqos) {
+    const u32 count = cxna + cina;
+    const u32 size =
+        static_cast<u32>(sizeof(XNQOS)) + (count > 1 ? count - 1 : 0) * u32{sizeof(XNQOSINFO)};
+    const u32 qos_guest = CurrentTitle().heap.SystemHeapAlloc(size);
+    auto* qos = CurrentTitle().membase.TranslateVirtual<XNQOS*>(qos_guest);
+    std::memset(qos, 0, size);
+    qos->count = count;
+    for (u32 i = 0; i < count; ++i) {
+      u32 address = 0;
+      if (i >= cxna) {
+        address = aina ? u32{aina[i - cxna]} : 0;
+      } else if (const u32 target = apxna ? u32{apxna[i]} : 0;
+                 InGuestRange(CurrentTitle().heap, target, sizeof(XNADDR))) {
+        address = ntohl(CurrentTitle().membase.TranslateVirtual<XNADDR*>(target)->ina.s_addr);
+      }
+      const u32 measured = std::min<u32>(address ? rexnet->PeerRttMs(address) : 0, 0xFFFF);
+      XNQOSINFO& info = qos->info[i];
+      info.flags = kComplete | kContacted;
+      info.xmit_count = static_cast<u16>(probe_count ? probe_count : 8);
+      info.recv_count = info.xmit_count;
+      info.rtt_min_in_msecs = measured ? static_cast<u16>(measured) : kUnmeasuredMinimum;
+      info.rtt_med_in_msecs = measured ? static_cast<u16>(measured) : kUnmeasuredMedian;
+      info.up_bits_per_sec = bits_per_sec ? bits_per_sec : 1024 * 1024;
+      info.down_bits_per_sec = bits_per_sec ? bits_per_sec : 1024 * 1024;
+    }
+    *pqos = qos_guest;
+  }
+  if (event_handle) {
+    SetGuestEvent(event_handle);
+  }
+  return 0;
+#else
+  return kernel::X_ERROR_FUNCTION_FAILED;
+#endif
 }
 
 u32 NetDll_inet_addr_entry(MappedString addr_ptr) {
@@ -1450,5 +1752,15 @@ REX_XAM_BODY(__imp__NetDll___WSAFDIsSet, rex::xam::NetDll___WSAFDIsSet_entry)
 REX_XAM_BODY(__imp__NetDll_WSASetLastError, rex::xam::NetDll_WSASetLastError_entry)
 
 REX_XAM_BODY(__imp__NetDll_WSAEventSelect, rex::xam::NetDll_WSAEventSelect_entry)
+REX_XAM_BODY(__imp__NetDll_XNetConnect, rex::xam::NetDll_XNetConnect_entry)
+REX_XAM_BODY(__imp__NetDll_XNetCreateKey, rex::xam::NetDll_XNetCreateKey_entry)
+REX_XAM_BODY(__imp__NetDll_XNetGetBroadcastVersionStatus,
+             rex::xam::NetDll_XNetGetBroadcastVersionStatus_entry)
+REX_XAM_BODY(__imp__NetDll_XNetGetConnectStatus, rex::xam::NetDll_XNetGetConnectStatus_entry)
+REX_XAM_BODY(__imp__NetDll_XNetGetSystemLinkPort, rex::xam::NetDll_XNetGetSystemLinkPort_entry)
+REX_XAM_BODY(__imp__NetDll_XNetQosLookup, rex::xam::NetDll_XNetQosLookup_entry)
+REX_XAM_BODY(__imp__NetDll_XNetRegisterKey, rex::xam::NetDll_XNetRegisterKey_entry)
+REX_XAM_BODY(__imp__NetDll_XNetUnregisterInAddr, rex::xam::NetDll_XNetUnregisterInAddr_entry)
+REX_XAM_BODY(__imp__NetDll_XNetUnregisterKey, rex::xam::NetDll_XNetUnregisterKey_entry)
 
 REX_XAM_BODY(__imp__NetDll_WSACancelOverlappedIO, rex::xam::NetDll_WSACancelOverlappedIO_entry)

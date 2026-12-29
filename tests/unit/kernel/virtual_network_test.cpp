@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "kernel_fixture.h"
+#include "xam/net_session.h"
 #include "xam/virtual_network.h"
 
 using rex::test::Caller;
@@ -274,4 +275,19 @@ REX_TEST_CASE("net: a socket tells its event about an arrival", "[kernel][net][v
     CHECK(c.XAM("NetDll_closesocket", {0, socket}) == 0);
     CHECK(c.XAM("NetDll_WSACloseEvent", {event}) == 1);
   });
+}
+
+REX_TEST_CASE("net: the first listener that missed the sign in hears of it once", "[xam][net]") {
+  constexpr u64 kBoth = 0x3;
+  rex::xam::NetSession session;
+  CHECK_FALSE(session.AddListener(kBoth, false).signin);
+  session.AnnounceOnline();
+  CHECK_FALSE(session.AddListener(kBoth, true).signin);
+
+  rex::xam::NetSession late;
+  late.AnnounceOnline();
+  const auto missed = late.AddListener(kBoth, true);
+  CHECK(missed.signin);
+  CHECK(missed.connection);
+  CHECK_FALSE(late.AddListener(kBoth, true).signin);
 }

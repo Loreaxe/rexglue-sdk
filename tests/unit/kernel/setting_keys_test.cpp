@@ -111,6 +111,17 @@ constexpr Expected kSettings[] = {
     {"clock.no_scaling", "false"},
     {"perf.profiler", "false"},
     {"perf.alloc_stack_depth", "0"},
+#if REXGLUE_ENABLE_REXNET
+    {"rexnet.enabled", "true"},
+    {"rexnet.display_name", ""},
+    {"rexnet.bootstrap", "amino"},
+    {"rexnet.syslink", "false"},
+    {"rexnet.force_tunnel", "false"},
+    {"rexnet.listen_port", "0"},
+    {"rexnet.game_port", "0"},
+    {"rexnet.connect", ""},
+    {"rexnet.idle_wait_ms", "0"},
+#endif
 };
 
 }  // namespace

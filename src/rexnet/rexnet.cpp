@@ -42,6 +42,9 @@ std::atomic<RexNet*> g_shared{nullptr};
 /// thread does not stop with the title; exclusively while the instance goes.
 std::shared_mutex g_shared_lifetime;
 
+std::mutex g_start_handler_mutex;
+std::function<void(RexNet&)> g_start_handler;
+
 }  // namespace
 
 std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
@@ -341,8 +344,28 @@ RexNet* RexNet::InitializeShared(const RexNetOptions& options) {
     return running;
   }
   RexNet* created = Create(options).release();
+  if (!created) {
+    return nullptr;
+  }
+  std::function<void(RexNet&)> handler;
+  {
+    std::lock_guard lock(g_start_handler_mutex);
+    handler = g_start_handler;
+  }
+  if (handler) {
+    handler(*created);
+  }
   g_shared.store(created, std::memory_order_release);
   return created;
+}
+
+void RexNet::SetStartHandler(std::function<void(RexNet&)> handler) {
+  std::lock_guard lock(g_start_handler_mutex);
+  g_start_handler = std::move(handler);
+}
+
+std::string RexNet::profile_name() const {
+  return Pseudonym(local_peer_id_);
 }
 
 RexNet* RexNet::shared() {
@@ -2301,14 +2324,15 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         message(event.virtual_ip, event.src_port, event.data, event.data_len);
         break;
       }
+      if (observer) {
+        observer(event.virtual_ip, event.src_port, event.port);
+      }
       if (!sink ||
           !sink(event.virtual_ip, event.src_port, event.port, event.data, event.data_len)) {
         REXNET_DEBUG(
             "inbound datagram dropped (no bound guest socket "
             "for port {})",
             static_cast<uint32_t>(event.port));
-      } else if (observer) {
-        observer(event.virtual_ip, event.src_port, event.port);
       }
       break;
     }

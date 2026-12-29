@@ -27,6 +27,15 @@ namespace xam {
 
 using namespace rex::kernel;
 
+namespace {
+
+constexpr u32 kSignInChanged = 0x0000000A;
+constexpr u32 kConnectionChanged = 0x02000001;
+/** XONLINE_S_LOGON_CONNECTION_ESTABLISHED. */
+constexpr u32 kConnectionEstablished = 0x001510F0;
+
+}  // namespace
+
 u32 XamNotifyCreateListener(u64 mask, u32 is_system, u32 max_version) {
   REX_ASSERT(max_version < 11);
 
@@ -39,6 +48,16 @@ u32 XamNotifyCreateListener(u64 mask, u32 is_system, u32 max_version) {
     return 0;
   }
   const kernel::X_HANDLE handle = *added;
+
+  // Only the new listener takes them: no earlier one had these areas in its mask.
+  const NetSession::Missed missed = CurrentXAM().GetNetSession().AddListener(
+      mask, CurrentXAM().GetUserProfile().GetSigninState() == 2);
+  if (missed.signin) {
+    CurrentTitle().notifier.BroadcastNotification(kSignInChanged, 1);
+  }
+  if (missed.connection) {
+    CurrentTitle().notifier.BroadcastNotification(kConnectionChanged, kConnectionEstablished);
+  }
 
   REXXAM_DEBUG(
       "XamNotifyCreateListener(mask={:#018x}, is_system={}, max_version={}) -> handle={:08X}", mask,

@@ -135,6 +135,9 @@ Result<void> XAMModule::Init() {
   REX_TRY(found.content_title_folders,
           FindSetting<std::string>(*settings_, "kernel.content_title_folders"));
   REX_TRY(found.dlc_root, FindSetting<std::filesystem::path>(*settings_, "kernel.dlc_root"));
+  REX_TRY(found.metadata_root,
+          FindSetting<std::filesystem::path>(*settings_, "title.metadata_root"));
+  REX_TRY(found.game_root, FindSetting<std::filesystem::path>(*settings_, "title.game_root"));
   found.open_ports = &net_settings_.open_ports;
   g_settings = found;
   return {};

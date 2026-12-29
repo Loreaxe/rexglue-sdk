@@ -1,5 +1,6 @@
 #include "xam/xam_title_lifecycle.h"
 
+#include "xam/rexnet_glue.h"
 #include "xam/socket_object.h"
 #include "xam/xam_state.h"
 #include <rex/filesystem/xdbf.h>
@@ -44,6 +45,9 @@ void XAMTitleLifecycle::ShutdownSockets() {
 
 void XAMTitleLifecycle::DestroyApps() {
   if (state_) {
+#if REXGLUE_ENABLE_REXNET
+    EndRexNet();
+#endif
     state_->ReleaseApps();
   }
 }

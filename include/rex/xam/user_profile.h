@@ -264,10 +264,21 @@ class UserProfile {
 
   std::string GetName() const { return name_; }
 
+  /** Returns the XUSER_SIGNIN_STATE, 1 for a local profile and 2 for one signed in online. */
+  u32 GetSigninState() const { return online_ ? 2 : 1; }
+
   /**
-   * @return Always 1.
+   * Signs the profile in to the online service under an identity that service gave it. Titles read
+   * the profile again after the sign in notification, which the caller sends.
+   *
+   * @param xuid The new XUID. The content of the user is kept by XUID.
+   * @param name The new gamertag.
    */
-  u32 GetSigninState() const { return 1; }
+  void SetIdentity(u64 xuid, std::string name) {
+    xuid_ = xuid;
+    name_ = std::move(name);
+    online_ = true;
+  }
 
   /**
    * Returns the profile type bits that the XUID query matches against its type mask. It is always
@@ -291,6 +302,7 @@ class UserProfile {
  private:
   u64 xuid_;
   std::string name_;
+  bool online_ = false;
   std::vector<std::unique_ptr<Setting>> setting_list_;
   std::unordered_map<u32, Setting*> settings_;
   IContentManager* content_ = nullptr;

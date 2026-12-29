@@ -37,6 +37,7 @@
 #include "xam/content_manager.h"
 #include "xam/guide.h"
 #include "xam/local_users.h"
+#include "xam/net_session.h"
 
 namespace rex::ui {
 class IUISystem;
@@ -136,6 +137,9 @@ class XAMState : public rex::NonCopyable {
   /** Returns the XNetStartup parameter bytes, all 0 until the title sets them. */
   std::array<u8, 13>& GetNetStartupParams() { return net_startup_params_; }
 
+  /** Returns the network state of the title. */
+  NetSession& GetNetSession() { return net_session_; }
+
   void IncrementShownPrompts() { ++shown_prompts_; }
 
   void DecrementShownPrompts() { --shown_prompts_; }
@@ -218,6 +222,7 @@ class XAMState : public rex::NonCopyable {
   rex::kernel::XLanguage user_language_ = rex::kernel::XLanguage::kEnglish;
   XAMLoaderState loader_state_;
   std::array<u8, 13> net_startup_params_{};
+  NetSession net_session_;
   std::atomic<int> shown_prompts_{0};
   std::atomic<int> input_state_calls_{0};
   mutable std::mutex disc_swap_mutex_;
