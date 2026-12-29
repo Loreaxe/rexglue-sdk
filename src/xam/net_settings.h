@@ -22,7 +22,7 @@ class NetSettings final : public SettingOwner {
 
   REX_SETTING(bool, open_ports, false,
               "Other machines can reach the ports the title opens. When false, the title binds "
-              "and listens on the loopback address only",
+              "and listens on the loopback address only, and reaches no other machine itself",
               kNoSave);
 };
 

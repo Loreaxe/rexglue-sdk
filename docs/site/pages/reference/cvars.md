@@ -402,7 +402,7 @@ This setting exists while the `rexxam` SDK module is connected. Declared by `Net
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `net.open_ports` | `bool` | `false` | not saved | Other machines can reach the ports that the game opens. When false, the game binds and listens on the loopback address only. |
+| `net.open_ports` | `bool` | `false` | not saved | Other machines can reach the ports that the game opens. When false, the game binds and listens on the loopback address only, and a connection or a datagram of its own to another machine fails with `WSAENETUNREACH`. RexNet is not affected. |
 
 ### rexnet
 

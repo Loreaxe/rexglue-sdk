@@ -91,12 +91,14 @@ constexpr int kWouldBlock = WSAEWOULDBLOCK;
 constexpr int kAlreadyDialing = WSAEALREADY;
 constexpr int kRefused = WSAECONNREFUSED;
 constexpr int kNotConnected = WSAENOTCONN;
+constexpr int kUnreachable = WSAENETUNREACH;
 #else
 constexpr int kNoSocketsLeft = EMFILE;
 constexpr int kWouldBlock = EWOULDBLOCK;
 constexpr int kAlreadyDialing = EALREADY;
 constexpr int kRefused = ECONNREFUSED;
 constexpr int kNotConnected = ENOTCONN;
+constexpr int kUnreachable = ENETUNREACH;
 #endif
 
 /** The guest value of MSG_PEEK. */
@@ -287,6 +289,14 @@ bool ArePortsOpen() {
 
 bool IsLoopback(const sockaddr_in& host) {
   return (ntohl(host.sin_addr.s_addr) >> 24) == 127;
+}
+
+/**
+ * Reports whether the title may send to an address over the network of the host. While its ports
+ * are closed it is alone, so nothing leaves the machine either.
+ */
+bool IsWithinReach(const sockaddr_in& host) {
+  return ArePortsOpen() || IsLoopback(host) || host.sin_addr.s_addr == htonl(INADDR_ANY);
 }
 
 /** Makes sure a stream socket listens on the loopback address only, and binds an unbound one. */
@@ -731,6 +741,10 @@ kernel::X_STATUS SocketObject::Connect(N_XSOCKADDR* name, u32 name_len) const {
     return ConnectVirtual(*this, address, ntohs(host.sin_port)) ? kernel::X_STATUS_SUCCESS
                                                                 : kernel::X_STATUS_UNSUCCESSFUL;
   }
+  if (!IsWithinReach(host)) {
+    SetHostError(kUnreachable);
+    return kernel::X_STATUS_UNSUCCESSFUL;
+  }
   int ret = socket.Connect(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0 && (nonblocking || !rex::platform::IsSocketWouldBlock() || !WaitConnected(*this))) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -1071,6 +1085,10 @@ int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u3
                                    {buf, buf_len})) {
       return static_cast<int>(buf_len);
     }
+  }
+  if (to && !IsWithinReach(nto)) {
+    SetHostError(kUnreachable);
+    return -1;
   }
 
   int ret;

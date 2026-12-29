@@ -629,6 +629,38 @@ REX_TEST_CASE("net: net.open_ports opens the ports of the title, and closing it 
   });
 }
 
+REX_TEST_CASE("net: the title reaches no other machine while its ports are closed",
+              "[kernel][net][ports]") {
+  // An address for documentation, which no network routes. Nothing leaves the machine even if the
+  // check is broken, except a packet the next router drops.
+  constexpr u32 kElsewhere = 0xC0000201;
+  constexpr u32 kEveryone = 0xFFFFFFFF;
+  constexpr u32 kWSAENETUNREACH = 0x2743;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const auto address = [&c](u32 host) {
+      const u32 name = c.Alloc(16);
+      c.Store32(name, 0x00020000 | 1000);
+      c.Store32(name + 4, host);
+      return name;
+    };
+    const u32 stream = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(stream != kSocketError);
+    CHECK(LastErrorOf(c, "NetDll_connect", {0, stream, address(kElsewhere), 16}) ==
+          kWSAENETUNREACH);
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(datagram != kSocketError);
+    CHECK(LastErrorOf(c, "NetDll_sendto",
+                      {0, datagram, c.Alloc(8), 8, 0, address(kElsewhere), 16}) == kWSAENETUNREACH);
+    CHECK(LastErrorOf(c, "NetDll_sendto",
+                      {0, datagram, c.Alloc(8), 8, 0, address(kEveryone), 16}) == kWSAENETUNREACH);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 REX_TEST_CASE("net: accept on a stream socket that does not listen fails with WSAEINVAL",
               "[kernel][net][error]") {
   KernelFixture fixture;
