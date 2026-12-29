@@ -24,6 +24,7 @@
 #include <rex/platform.h>
 #include <rex/types.h>
 #include <rex/assert.h>
+#include <rex/memory/mapped_ptr.h>
 #include <rex/platform/thread.h>
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
@@ -75,7 +76,7 @@ class X_FILE_DIRECTORY_INFORMATION {
    * @param guest_address The guest address of the first copy.
    */
   void Write(u8* base, u32 guest_address) {
-    u8* dst = base + guest_address;
+    u8* dst = rex::memory::GuestPtr(base, guest_address);
     u8* src = reinterpret_cast<u8*>(this);
     X_FILE_DIRECTORY_INFORMATION* right;
     do {
