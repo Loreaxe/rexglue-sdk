@@ -114,6 +114,8 @@ if (REXGLUE_ENABLE_REXNET)
   target_link_libraries(rexxam-objects PRIVATE rexnet)
   target_link_libraries(rexxam PRIVATE rexnet)
   target_compile_definitions(rexxam-objects PRIVATE REXGLUE_ENABLE_REXNET=1)
+  # Tells a program that uses the installed SDK that rex/net is there.
+  target_compile_definitions(rexxam INTERFACE REXGLUE_ENABLE_REXNET=1)
 
   # RexNet::handle() is for calls into the C interface that the class does not
   # wrap. Rust marks those functions for export in its own archive, but a DLL

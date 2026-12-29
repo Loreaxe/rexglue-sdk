@@ -527,6 +527,8 @@ class REX_XAM_API RexNet {
   /// The name the title signs its player in with: the pseudonym, which every
   /// other player derives from the peer id too.
   std::string profile_name() const;
+  /// The folder of identity.key and the friends, as RexNetOptions states it.
+  const std::filesystem::path& data_dir() const { return data_dir_; }
   /// Snapshot of our confirmed directly dialable public endpoints
   /// (`host:port`), for the overlay to show and the player to share.
   std::vector<std::string> PublicEndpoints() const {
