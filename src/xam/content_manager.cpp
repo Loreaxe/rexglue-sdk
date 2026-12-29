@@ -786,7 +786,9 @@ Result<u32> ContentManager::GetContentDeviceID(const std::string_view root_name)
 u32 ContentManager::GetTitleID() const {
   auto module =
       title_.objects.Get<kernel::ILoadedModule>(title_.modules.GetExecutable().value_or(0));
-  REX_ASSERT(module);
+  if (!module) {
+    return 0;  // No title is loaded.
+  }
 
   kernel::XEXOptExecutionInfo* exec_info = 0;
   module->OptHeader(kernel::kXEXHeaderExecutionInfo, &exec_info);
