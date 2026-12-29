@@ -114,14 +114,17 @@ struct ArgCountT {
   static constexpr size_t value = std::tuple_size_v<decltype(FunctionArgs(Func))>;
 };
 
-/** Where one argument travels in the guest calling convention. */
+/**
+ * Where one argument travels. The argument image is an array of 8 byte slots, the first 8 of them
+ * held in r3 to r10 and the others in the caller's frame.
+ */
 struct ArgPlace {
-  u32 slot{}; /**< First 8 byte image slot the argument takes. */
-  u32 slots{};
-  i32 gpr{-1};  /**< First integer register index, 0 for r3, or -1 when it is not in one. */
-  i32 fpr{-1};  /**< Float register index, 0 for f1, or -1. */
-  i32 vr{-1};   /**< Vector register index, 0 for v1, or -1. */
-  bool stack{}; /**< True when any part of the argument is in the stack image. */
+  u32 slot = 0;       /**< First slot of the argument. */
+  u32 slots = 0;      /**< Number of slots it takes, 0 for a vector in a register. */
+  i32 gpr = -1;       /**< First integer register, 0 is r3, -1 for none. */
+  i32 fpr = -1;       /**< Float register, 0 is f1, -1 for none. */
+  i32 vr = -1;        /**< Vector register, 0 is v1, -1 for none. */
+  bool stack = false; /**< Whether any part lies in stack memory. */
 };
 
 /** Reads and writes function arguments in the guest calling convention. */
@@ -481,94 +484,109 @@ constexpr bool IsFloatType() {
   return is_float_v<T>;
 }
 
+namespace detail {
+
+/** Hands out the places of an argument list from left to right. */
+class ArgPlacer {
+ public:
+  /** Returns the place of the next argument, which has type T. */
+  template <typename T>
+  constexpr ArgPlace Next() {
+    if constexpr (VectorType<T>) {
+      return NextVector();
+    } else if constexpr (FloatType<T>) {
+      return NextFloat();
+    } else if constexpr (ByValueType<T>) {
+      return NextWords(ByValueSlots(kByValueSize<T>));
+    } else {
+      return NextWords(1);
+    }
+  }
+
+ private:
+  static constexpr u32 kRegisterSlots = static_cast<u32>(ArgTranslator::kIntegerRegisters);
+
+  constexpr ArgPlace TakeSlots(u32 count) {
+    const u32 first = next_slot_;
+    next_slot_ += count;
+    return ArgPlace{.slot = first, .slots = count, .stack = next_slot_ > kRegisterSlots};
+  }
+
+  /** An integer, a pointer or a structure, which may start in r10 and go on in stack memory. */
+  constexpr ArgPlace NextWords(u32 count) {
+    ArgPlace place = TakeSlots(count);
+    if (place.slot < kRegisterSlots) {
+      place.gpr = static_cast<i32>(place.slot);
+    }
+    return place;
+  }
+
+  /** A float, which leaves the integer register of its slot unused. */
+  constexpr ArgPlace NextFloat() {
+    ArgPlace place = TakeSlots(1);
+    if (floats_ < ArgTranslator::kFloatRegisters) {
+      place.fpr = static_cast<i32>(floats_++);
+    } else {
+      place.stack = true;
+    }
+    return place;
+  }
+
+  /** A vector, which takes slots only without a register, in stack memory aligned to 16 bytes. */
+  constexpr ArgPlace NextVector() {
+    if (vectors_ < ArgTranslator::kVectorRegisters) {
+      return ArgPlace{.slot = next_slot_, .vr = static_cast<i32>(vectors_++)};
+    }
+    next_slot_ = std::max(next_slot_ + next_slot_ % 2, kRegisterSlots);
+    return TakeSlots(2);
+  }
+
+  u32 next_slot_ = 0;
+  size_t floats_ = 0;
+  size_t vectors_ = 0;
+};
+
+}  // namespace detail
+
 /**
- * Places an argument list by the guest calling convention, where a float takes the slot of an
- * integer register and a vector in a register takes no slot.
+ * Places a list of argument types.
  *
- * @tparam Args The argument types in order.
- * @return A placement per argument.
+ * An argument takes the integer register of its slot, so an integer after a float skips a register.
+ *
+ * @return One place per type, in order.
  */
 template <typename... Args>
 constexpr std::array<ArgPlace, sizeof...(Args)> PlaceArgs() {
-  std::array<ArgPlace, sizeof...(Args)> places{};
-  if constexpr (sizeof...(Args) > 0) {
-    constexpr u32 kIntegerRegisters = 8;
-    constexpr u32 kFloatRegisters = 13;
-    constexpr u32 kVectorRegisters = 13;
-    u32 slot = 0;
-    u32 float_register = 0;
-    u32 vector_register = 0;
-    size_t index = 0;
-    (
-        [&]<typename T>() {
-          ArgPlace place;
-          place.slot = slot;
-          place.slots = 1;
-          if constexpr (VectorType<T>) {
-            if (vector_register < kVectorRegisters) {
-              place.vr = static_cast<i32>(vector_register);
-              place.slots = 0;
-            } else {
-              const u32 first = (std::max(slot, kIntegerRegisters) + 1) & ~1u;
-              place.slot = first;
-              place.slots = 2;
-              place.stack = true;
-              slot = first + place.slots;
-            }
-            ++vector_register;
-            places[index++] = place;
-            return;
-          } else if constexpr (ByValueType<T>) {
-            place.slots = ByValueSlots(kByValueSize<T>);
-            if (slot < kIntegerRegisters) {
-              place.gpr = static_cast<i32>(slot);
-            }
-            place.stack = slot + place.slots > kIntegerRegisters;
-            slot += place.slots;
-            places[index++] = place;
-            return;
-          } else if constexpr (IsFloatType<std::remove_cvref_t<T>>()) {
-            if (float_register < kFloatRegisters) {
-              place.fpr = static_cast<i32>(float_register);
-            }
-            place.stack = slot >= kIntegerRegisters || place.fpr < 0;
-            ++float_register;
-          } else {
-            if (slot < kIntegerRegisters) {
-              place.gpr = static_cast<i32>(slot);
-            }
-            place.stack = slot >= kIntegerRegisters;
-          }
-          ++slot;
-          places[index++] = place;
-        }.template operator()<Args>(),
-        ...);
-  }
-  return places;
+  [[maybe_unused]] detail::ArgPlacer placer;
+  // A braced list evaluates its elements from left to right.
+  return std::array<ArgPlace, sizeof...(Args)>{placer.template Next<Args>()...};
 }
 
-/** Places each argument of a function signature by the guest calling convention. */
+/**
+ * Places the arguments of a function signature.
+ *
+ * @return One place per parameter. The pointer a hidden return passes in r3 shifts them all and has
+ *         no place of its own here.
+ */
 template <typename R, typename... Args>
 constexpr auto PlaceSignatureArgs(R (*)(Args...)) {
   if constexpr (HiddenReturnType<R>) {
-    const auto all = PlaceArgs<u32, Args...>();
+    constexpr auto kWithPointer = PlaceArgs<u32, Args...>();
     std::array<ArgPlace, sizeof...(Args)> places{};
-    for (size_t i = 0; i < sizeof...(Args); ++i) {
-      places[i] = all[i + 1];
-    }
+    std::copy(kWithPointer.begin() + 1, kWithPointer.end(), places.begin());
     return places;
   } else {
     return PlaceArgs<Args...>();
   }
 }
 
-/** Places each argument of a function by the guest calling convention. */
+/** Places the arguments of a function known at compile time. */
 template <auto Func>
 constexpr auto PlaceFunctionArgs() {
   return PlaceSignatureArgs(Func);
 }
 
-/** Holds the place of one argument of a function. */
+/** The place of parameter I of a function known at compile time. */
 template <auto Func, size_t I>
 struct ArgPlaceT {
   static constexpr ArgPlace value = PlaceFunctionArgs<Func>()[I];
