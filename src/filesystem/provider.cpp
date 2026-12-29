@@ -19,6 +19,7 @@
 
 #include "filesystem/container.h"
 #include "filesystem/container_layer.h"
+#include "filesystem/guarded_layer.h"
 #include "filesystem/host_layer.h"
 #include "filesystem/memory_layer.h"
 #include "filesystem/null_layer.h"
@@ -118,7 +119,11 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
         }
         std::filesystem::create_directories(entry.source, ec);
       }
-      provider->layers_.push_back(std::make_unique<HostLayer>(entry.source, writable, false));
+      std::unique_ptr<Layer> layer = std::make_unique<HostLayer>(entry.source, writable, false);
+      if (writable && entry.write_guard) {
+        layer = std::make_unique<GuardedLayer>(std::move(layer), entry.write_guard);
+      }
+      provider->layers_.push_back(std::move(layer));
       provider->write_layer_ = writable ? 0 : kNoLayer;
       break;
     }

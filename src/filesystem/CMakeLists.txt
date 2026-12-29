@@ -4,6 +4,7 @@ add_library(
   container_layer.cpp
   file_system.cpp
   gdfx.cpp
+  guarded_layer.cpp
   host_layer.cpp
   lzx.cpp
   node.cpp

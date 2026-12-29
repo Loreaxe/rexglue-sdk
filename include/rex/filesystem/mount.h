@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/bit.h>
@@ -57,6 +58,36 @@ enum class MountFlags : u8 {
 struct MountSource {
   std::filesystem::path path;
   std::shared_ptr<IFileSystemProvider> provider;
+};
+
+/**
+ * Watches the changes of a writable host folder mount. The calls come on the thread that makes the
+ * change and hold the locks of the file system, so an implementation must not call it back.
+ */
+class IWriteGuard {
+ public:
+  virtual ~IWriteGuard() = default;
+
+  /**
+   * Runs before a file or folder is created, removed, moved, emptied or opened for writing.
+   *
+   * @return False to refuse the change. Nothing on the host has been touched then.
+   */
+  [[nodiscard]] virtual bool BeforeChange() = 0;
+
+  /**
+   * The host refused to create, empty, open for writing, write, resize or flush a file.
+   *
+   * @param path The path relative to the mount.
+   */
+  virtual void OnWriteFailed(std::string_view path) = 0;
+
+  /**
+   * A file was created or emptied, so what failed on it before no longer counts.
+   *
+   * @param path The path relative to the mount.
+   */
+  virtual void OnRemade(std::string_view path) = 0;
 };
 
 /** The sources ConfigureStandardMounts mounts as the game and the title update. */
@@ -104,6 +135,8 @@ struct MountEntry {
    * ignores it and takes its writes in place when flags holds kWritable.
    */
   std::filesystem::path vfs_write_overlay;
+  /** Asked about every change of a writable host folder source. Null for none. */
+  std::shared_ptr<IWriteGuard> write_guard = nullptr;
 };
 
 }  // namespace rex::filesystem
