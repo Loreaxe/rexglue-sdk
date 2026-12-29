@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -40,6 +41,7 @@
 #include <rex/kernel/object/object.h>
 
 #include "xam/content_manager.h"
+#include "xam/xam_module.h"
 #include <rex/kernel/types/xex.h>
 #include <rex/xam/title_lifecycle.h>
 #include <rex/filesystem/file_system_factory.h>
@@ -151,10 +153,46 @@ namespace {
 
 constexpr std::string_view kGameUserContentDirName = "profile";
 
+std::map<u32, std::string> ParseTitleFolders(std::string_view text) {
+  std::map<u32, std::string> folders;
+  while (!text.empty()) {
+    const size_t end = std::min(text.find(';'), text.size());
+    const std::string_view pair = text.substr(0, end);
+    text.remove_prefix(std::min(end + 1, text.size()));
+    const size_t equals = pair.find('=');
+    if (equals == std::string_view::npos) {
+      continue;
+    }
+    u32 title_id = 0;
+    const std::string_view id = pair.substr(0, equals);
+    const std::string_view folder = pair.substr(equals + 1);
+    const auto parsed = std::from_chars(id.data(), id.data() + id.size(), title_id, 16);
+    if (parsed.ec != std::errc{} || parsed.ptr != id.data() + id.size() || title_id == 0 ||
+        folder.empty() || folder == "." || folder == ".." ||
+        folder.find_first_of("/\\:") != std::string_view::npos) {
+      REXSYS_WARN("the title folder '{}' is not used", pair);
+      continue;
+    }
+    folders[title_id] = folder;
+  }
+  return folders;
+}
+
 }  // namespace
 
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
-    : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {}
+    : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {
+  const XAMSettings& settings = GetXAMSettings();
+  if (settings.single_profile) {
+    single_profile_ = settings.single_profile->Get();
+  }
+  if (settings.content_title_folders) {
+    title_folders_ = ParseTitleFolders(settings.content_title_folders->Get());
+  }
+  if (settings.dlc_root) {
+    dlc_root_ = settings.dlc_root->Get();
+  }
+}
 
 ContentManager::~ContentManager() {
   // A file the title never closed may outlive this and its journal. The copy of a package that was
@@ -169,15 +207,32 @@ ContentManager::~ContentManager() {
 std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
                                                          rex::kernel::XContentType content_type,
                                                          u32 title_id) const {
+  if (IsInDLCRoot(content_type, title_id)) {
+    return dlc_root_;
+  }
+  // Layout is content_root/xuid/title_id/content_type/
+  return detail::ResolveChain(ResolveTitleRoot(xuid, title_id),
+                              std::format("{:08X}", static_cast<u32>(content_type)));
+}
+
+std::filesystem::path ContentManager::ResolveTitleRoot(u64 xuid, u32 title_id) const {
   if (title_id == kernel::kRunningTitleID) {
     title_id = this->GetTitleID();
   }
-  auto xuid_str = std::format("{:016X}", xuid);
-  auto title_id_str = std::format("{:08X}", title_id);
-  auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
+  const auto title_id_str = std::format("{:08X}", title_id);
+  if (single_profile_) {
+    // The XUID picks no folder. A title never reads the XUID of a package back: enumeration hands
+    // it XCONTENT_DATA without one and XamContentGetCreator answers the signed in profile.
+    const auto folder = title_folders_.find(title_id);
+    return detail::ResolveChain(root_path_,
+                                folder != title_folders_.end() ? folder->second : title_id_str);
+  }
+  return detail::ResolveChain(root_path_, std::format("{:016X}", xuid), title_id_str);
+}
 
-  // Layout is content_root/xuid/title_id/content_type/
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, content_type_str);
+bool ContentManager::IsInDLCRoot(rex::kernel::XContentType content_type, u32 title_id) const {
+  return !dlc_root_.empty() && content_type == rex::kernel::XContentType::kMarketplaceContent &&
+         !IsOtherTitle(title_id);
 }
 
 std::filesystem::path ContentManager::ResolvePackagePath(
@@ -196,21 +251,18 @@ std::filesystem::path ContentManager::ResolvePackagePath(
 std::filesystem::path ContentManager::ResolvePackageHeaderPath(
     const std::string_view file_name, u64 xuid, u32 title_id,
     rex::kernel::XContentType content_type) const {
-  if (title_id == kernel::kRunningTitleID) {
-    title_id = this->GetTitleID();
-  }
-
   if (content_type == rex::kernel::XContentType::kMarketplaceContent) {
     xuid = 0;
   }
 
-  auto xuid_str = std::format("{:016X}", xuid);
-  auto title_id_str = std::format("{:08X}", title_id);
   auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
   std::string final_name = std::string(file_name) + ".header";
 
   // Layout is content_root/xuid/title_id/Headers/content_type/filename.header
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, detail::kGameContentHeaderDirName,
+  if (IsInDLCRoot(content_type, title_id)) {
+    return detail::ResolveChain(dlc_root_, detail::kGameContentHeaderDirName, final_name);
+  }
+  return detail::ResolveChain(ResolveTitleRoot(xuid, title_id), detail::kGameContentHeaderDirName,
                               content_type_str, final_name);
 }
 
@@ -229,6 +281,14 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     title_id = this->GetTitleID();
   }
 
+  // Without XUID folders each type has one owner, so that the two listings an enumerator makes
+  // never show a package twice: shared content is the marketplace type, the profile has the rest.
+  if (single_profile_ &&
+      (xuid == 0) != (content_type == rex::kernel::XContentType::kMarketplaceContent)) {
+    return result;
+  }
+  const bool in_dlc_root = IsInDLCRoot(content_type, title_id);
+
   WaitForInstalls();
   auto package_root = ResolvePackageRoot(xuid, content_type, title_id);
   if (content_type != rex::kernel::XContentType::kMarketplaceContent && !IsOtherTitle(title_id)) {
@@ -244,6 +304,11 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       continue;
     }
     const std::filesystem::path name = child.path().filename();
+    if (in_dlc_root && (rex::string::PathToUTF8(name).starts_with('.') ||
+                        rex::string::utf8_equal_case(rex::string::PathToUTF8(name),
+                                                     detail::kGameContentHeaderDirName))) {
+      continue;
+    }
     if (PackageJournal::IsOwnName(rex::string::PathToUTF8(name)) ||
         !IsContentEnabled(title_id, content_type, rex::string::PathToUTF8(name))) {
       continue;
@@ -296,7 +361,8 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
   }
   // Another title's content is only ever opened to read it. Downloaded content is large and no
   // title changes it, so it is not copied aside.
-  const bool read_only = IsOtherTitle(data.title_id);
+  const bool read_only =
+      IsOtherTitle(data.title_id) || IsInDLCRoot(data.content_type, data.title_id);
   std::shared_ptr<PackageWriteGuard> guard;
   if (!read_only && data.content_type != rex::kernel::XContentType::kMarketplaceContent) {
     guard = std::make_shared<PackageWriteGuard>(journal_, package_path, is_new);
@@ -330,6 +396,9 @@ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_A
   }
   if (data.xuid == static_cast<u64>(-1)) {
     data.xuid = xuid;
+  }
+  if (IsInDLCRoot(data.content_type, data.title_id)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
   }
   auto header_path = ResolveHeaderPathFor(xuid, data);
   auto parent_path = header_path.parent_path();
@@ -395,6 +464,9 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
     }
   }
 
+  if (IsInDLCRoot(data.content_type, data.title_id)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   const bool exists = std::filesystem::exists(package_path, ec);
@@ -459,7 +531,9 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
   package->LoadPackageLicenseMask(ResolveHeaderPathFor(xuid, data));
-  const u32 license = package->GetPackageLicense();
+  // Extracted content has no header with a license in most cases. The player put it there.
+  const u32 license =
+      IsInDLCRoot(data.content_type, title_id) ? ~u32{0} : package->GetPackageLicense();
 
   {
     std::lock_guard lock(mutex_);
@@ -506,6 +580,9 @@ Result<std::vector<u8>> ContentManager::GetContentThumbnail(
 Result<void> ContentManager::SetContentThumbnail(u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                  std::vector<u8> buffer) {
+  if (IsInDLCRoot(data.content_type, data.title_id)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
@@ -526,6 +603,9 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
 }
 
 Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  if (IsInDLCRoot(data.content_type, data.title_id)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   u64 used_xuid =
       (data.xuid != static_cast<u64>(-1) && data.xuid != 0) ? static_cast<u64>(data.xuid) : xuid;
@@ -587,6 +667,9 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
 }
 
 std::filesystem::path ContentManager::ResolveGameUserContentPath() {
+  if (single_profile_) {
+    return ResolveTitleRoot(0, kernel::kRunningTitleID) / kGameUserContentDirName;
+  }
   auto title_id = std::format("{:08X}", this->GetTitleID());
   auto user_name = rex::string::to_path(user_profile_.GetName());
 

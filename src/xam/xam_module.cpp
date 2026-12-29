@@ -83,6 +83,10 @@ Result<void> XAMModule::Init() {
     return Err(license_mask.error());
   }
   found.license_mask = *license_mask;
+  REX_TRY(found.single_profile, FindSetting<bool>(*settings_, "kernel.single_profile"));
+  REX_TRY(found.content_title_folders,
+          FindSetting<std::string>(*settings_, "kernel.content_title_folders"));
+  REX_TRY(found.dlc_root, FindSetting<std::filesystem::path>(*settings_, "kernel.dlc_root"));
   g_settings = found;
   return {};
 }

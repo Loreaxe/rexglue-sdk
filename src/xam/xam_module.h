@@ -34,6 +34,9 @@ struct XAMSettings {
   Setting<bool>* headless = nullptr;    /**< System dialogs return immediately without showing. */
   Setting<u32>* user_country = nullptr; /**< Console country code. */
   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
+  Setting<bool>* single_profile = nullptr; /**< The user root is the folder of the one profile. */
+  Setting<std::string>* content_title_folders = nullptr; /**< TITLEID=Folder pairs. */
+  Setting<std::filesystem::path>* dlc_root = nullptr;    /**< Extracted downloaded content. */
 };
 
 /** Returns the settings the XAM exports read. */

@@ -386,6 +386,9 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `kernel.user_language` | `u32` | `1` | locked in game | Language that the game reads, as an XLanguage ID. When 0, the game reads the language of the host. |
 | `kernel.user_country` | `u32` | `103` | locked in game | Country code that the game reads from the console configuration. |
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
+| `kernel.single_profile` | `bool` | `false` | locked in game | The user root is the folder of the one profile. Content is at `<Title>/<Type>/<Name>` with no XUID folder. |
+| `kernel.content_title_folders` | `string` | `""` | locked in game | Folder names of titles for `kernel.single_profile`, as `TITLEID=Folder` pairs split by `;`. A title that is not named uses its ID. |
+| `kernel.dlc_root` | `path` | `""` | locked in game | A folder of extracted downloaded content for the running title, one folder for each package. The packages are read only and fully licensed. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
 

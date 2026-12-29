@@ -14,6 +14,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -194,6 +195,10 @@ class ContentManager final : public rex::xam::IContentManager {
                                                  bool is_new);
   std::unique_ptr<rex::filesystem::IXDBFTitleData> GetModuleXDBF(
       const kernel::ILoadedModule& exec_module) const;
+  /** Returns the folder of a title for an owner, by the layout the settings name. */
+  std::filesystem::path ResolveTitleRoot(u64 xuid, u32 title_id) const;
+  /** Reports whether a package is in the folder of extracted downloaded content. */
+  bool IsInDLCRoot(rex::kernel::XContentType content_type, u32 title_id) const;
   std::filesystem::path ResolvePackageRoot(u64 xuid, rex::kernel::XContentType content_type,
                                            u32 title_id = 0xFFFFFFFF) const;
   std::filesystem::path ResolvePackagePath(u64 xuid,
@@ -228,6 +233,9 @@ class ContentManager final : public rex::xam::IContentManager {
   XAMTitle title_;
   std::atomic<int> device_count_{0};
   std::filesystem::path root_path_;
+  bool single_profile_ = false;
+  std::map<u32, std::string> title_folders_;
+  std::filesystem::path dlc_root_;
   rex::xam::UserProfile& user_profile_;
 
   PackageJournal journal_;

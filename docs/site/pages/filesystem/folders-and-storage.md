@@ -93,6 +93,20 @@ The default profile has the name `User` and the XUID `B13EBABEBABEBABE`. A saved
 
 Use an absolute `app.user_root`. With a relative one, content packages and profile data resolve it once, against the working directory when the game loads, and achievement state and the console overlay history resolve it at each file open. A program that changes its working directory then splits its files across two folders.
 
+### One Profile Per Root
+
+A host that keeps its own profiles can name the folder of the active one as `app.user_root` and turn `kernel.single_profile` on. There are no XUID folders then, and a title can have a readable folder name:
+
+| Item | Path under `app.user_root` |
+|---|---|
+| Content package | `<Title>/<ContentType>/<Name>` |
+| Package header | `<Title>/Headers/<ContentType>/<Name>.header` |
+| Profile setting | `<Title>/profile/<SettingID>` |
+
+`<Title>` is the name that `kernel.content_title_folders` gives the title, such as `12345678=My Game;12345679=My Game 2`, or its title ID. Marketplace content is listed as shared content and every other type as content of the profile.
+
+With `kernel.dlc_root`, the marketplace content of the running title is read from that folder instead, one folder for each package and an optional `Headers/<Name>.header`. The SDK never writes there, and `InstallContent` refuses a marketplace package of the running title.
+
 ### Content Mounts
 
 When the game opens a content package, XAM mounts it in the filesystem and links the root name that the game chose, such as `save:`, to the mount. The first package opened is mounted at `\Device\Content\1`, the second at `\Device\Content\2`, and the number counts up with each open.

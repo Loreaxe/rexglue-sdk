@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 #include <rex/platform.h>
@@ -25,6 +26,15 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
+  REX_SETTING(bool, single_profile, false,
+              "The user root is the folder of the one profile, without XUID folders",
+              kLockedInGame);
+  REX_SETTING(std::string, content_title_folders, "",
+              "Folder names of titles in the user root, as TITLEID=Folder pairs split by ;",
+              kLockedInGame);
+  REX_SETTING(std::filesystem::path, dlc_root, "",
+              "Folder of extracted downloaded content of the running title, read only",
+              kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",

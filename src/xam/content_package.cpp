@@ -41,7 +41,6 @@ namespace {
 
 constexpr std::string_view kManifestSuffix = ".package.toml";
 constexpr std::string_view kEnableStateFileName = "content_state.toml";
-constexpr std::string_view kInstalledXuidDirName = "0000000000000000";
 
 bool IsFolderHeld(const std::error_code& ec) {
 #if REX_PLATFORM_WIN32
@@ -241,6 +240,12 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
                                   ? english->second
                                   : rex::string::PathToUTF16(package_path.filename()));
 
+  if (IsInDLCRoot(info.content_type, info.title_id)) {
+    return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
+        filesystem::FileSystemError::kUnsupported,
+        std::format("'{}' is not installed, the folder of downloaded content is read only",
+                    package_name)));
+  }
   const std::filesystem::path install_path = ResolvePackagePath(0, content_data);
 
   std::vector<std::string> warnings;
@@ -384,8 +389,7 @@ std::vector<InstalledPackage> ContentManager::ListInstalledPackages(u32 title_id
   WaitForInstalls();
   std::vector<InstalledPackage> result;
   const std::filesystem::path headers_root =
-      detail::ResolveChain(root_path_, kInstalledXuidDirName, std::format("{:08X}", title_id),
-                           detail::kGameContentHeaderDirName);
+      detail::ResolveChain(ResolveTitleRoot(0, title_id), detail::kGameContentHeaderDirName);
   std::error_code list_ec;
   const std::filesystem::directory_iterator end;
   for (std::filesystem::directory_iterator type_it(headers_root, list_ec);
