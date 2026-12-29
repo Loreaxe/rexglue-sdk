@@ -21,6 +21,7 @@ set(REXXAM_SOURCES
     xam_content_device.cpp
     xam_debug.cpp
     xam_enum.cpp
+    xam_friends.cpp
     xam_info.cpp
     xam_input.cpp
     xam_locale.cpp
