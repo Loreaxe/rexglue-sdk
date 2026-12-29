@@ -237,7 +237,7 @@ struct CompletionOptions {
 };
 
 /** Completes overlapped operations. */
-REX_DECLARE_INTERFACE(IOverlappedDispatcher, 2)
+REX_DECLARE_INTERFACE(IOverlappedDispatcher, 3)
   virtual ~IOverlappedDispatcher() = default;
 
   /**
