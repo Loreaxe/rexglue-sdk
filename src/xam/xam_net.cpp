@@ -79,6 +79,8 @@ constexpr u32 kWSAEWOULDBLOCK = 0x2733;
 constexpr u32 kWSAECANCELLED = 0x2777;
 constexpr u32 kWSAIOIncomplete = 996;
 constexpr u32 kWSAIOPending = 997;
+/** What the overlapped block of a pending operation holds. Titles poll for it without a call. */
+constexpr u32 kOverlappedPending = kernel::X_STATUS_PENDING;
 using namespace rex::kernel;
 
 namespace {
@@ -461,7 +463,7 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
         return -1;
       }
       overlapped->internal_high = 0;
-      overlapped->internal.Store(kWSAIOIncomplete, std::memory_order_release);
+      overlapped->internal.Store(kOverlappedPending, std::memory_order_release);
       if (event_handle) {
         if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
           event->Reset();
@@ -593,7 +595,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
         [&] { return overlapped->internal.Load(std::memory_order_acquire); });
   };
   u32 status = load_status();
-  while (status == kWSAIOIncomplete) {
+  while (status == kOverlappedPending) {
     if (!wait || !overlapped->event_handle ||
         kernel::XFAILED(CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(
             overlapped->event_handle, 0, 1, 0, nullptr))) {

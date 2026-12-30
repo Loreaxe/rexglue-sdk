@@ -1093,6 +1093,7 @@ namespace {
 
 constexpr u32 kWSAIOIncomplete = 996;
 constexpr u32 kWSAIOPending = 997;
+constexpr u32 kStatusPending = 0x103;
 constexpr u32 kWSAECANCELLED = 0x2777;
 constexpr u32 kUntouched = 0xCDCDCDCD;
 
@@ -1217,7 +1218,8 @@ REX_TEST_CASE("net: a pending WSARecvFrom completes when a datagram arrives",
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
     const Receive r = PrepareReceive(c, 16, true);
     CHECK(StartPendingReceive(c, r) == kWSAIOPending);
-    CHECK(c.LoadAcquire32(r.overlapped) == kWSAIOIncomplete);
+    // A title that polls the block compares it with STATUS_PENDING.
+    CHECK(c.LoadAcquire32(r.overlapped) == kStatusPending);
     const u32 transferred = c.Alloc(4);
     const u32 flags = c.Alloc(4);
     c.XAM("NetDll_WSASetLastError", {0});
