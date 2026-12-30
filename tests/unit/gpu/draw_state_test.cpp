@@ -258,6 +258,19 @@ REX_TEST_CASE("A resolve of the integers a 16 bit fixed point target stores copi
   }
 }
 
+REX_TEST_CASE("A 16 bit fixed point target keeps every number a title sends through it", "[gpu]") {
+  // The title divides the number by 1024. The host stores the nearest of 32767 steps.
+  rex::u32 changed = 0;
+  for (rex::i32 number = -32767; number <= 32767; ++number) {
+    const float host =
+        static_cast<float>(number) * (1.0f / 1024.0f) * rex::xenos::kFixed16RenderTargetHostScale;
+    changed += std::nearbyint(std::clamp(host, -1.0f, 1.0f) * 32767.0f) != number;
+  }
+  CHECK(changed == 0);
+  // The host has no -32768.
+  CHECK(-32.0f * rex::xenos::kFixed16RenderTargetHostScale < -1.0f);
+}
+
 REX_TEST_CASE("A resolve of 2x color averages both samples for every choice above 1",
               "[gpu][draw_state]") {
   using enum rex::xenos::CopySampleSelect;

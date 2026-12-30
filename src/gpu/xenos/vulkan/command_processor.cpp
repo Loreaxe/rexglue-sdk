@@ -5879,17 +5879,16 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
     // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
-    i32 color_exp_bias = color_info.color_exp_bias;
+    f32 color_exp_bias_scale =
+        std::bit_cast<f32>(UINT32_C(0x3F800000) + (color_info.color_exp_bias << 23));
     if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
         ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
           !render_target_cache_->IsFixedRG16TruncatedToMinus1To1()) ||
          (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
           !render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1()))) {
-      // Remaps -32...32 to -1...1 by dividing by 32, losing blending correctness for full range.
-      color_exp_bias -= 5;
+      // Remaps -32...32 to -1...1, losing blending correctness for full range.
+      color_exp_bias_scale *= xenos::kFixed16RenderTargetHostScale;
     }
-    const f32 color_exp_bias_scale =
-        std::bit_cast<f32>(UINT32_C(0x3F800000) + (color_exp_bias << 23));
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
     if (edram_fragment_shader_interlock) {

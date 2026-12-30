@@ -3773,17 +3773,16 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   for (u32 i = 0; i < 4; ++i) {
     xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
     // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
-    i32 color_exp_bias = color_info.color_exp_bias;
+    f32 color_exp_bias_scale =
+        std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_info.color_exp_bias << 23)));
     if (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
         color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16) {
       if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
           !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
         // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
-        color_exp_bias -= 5;
+        color_exp_bias_scale *= xenos::kFixed16RenderTargetHostScale;
       }
     }
-    auto color_exp_bias_scale =
-        std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
     if (edram_rov_used) {

@@ -363,6 +363,16 @@ constexpr bool IsColorResolveFormatBitwiseEquivalent(ColorRenderTargetFormat ren
 }
 
 /**
+ * What a color is multiplied by on its way into a signed normalized 16 bit host render target that
+ * stands for a k_16_16 or k_16_16_16_16 one with its range of -32 to 32.
+ *
+ * The console stores 1024 per 1.0, 10 fraction bits. The host stores 32767 per 1.0, so 1.0 / 32
+ * alone is one too small for the numbers from 16384. A title that sends data and not colors through
+ * such a target gets every number but -32768 back with this.
+ */
+constexpr f32 kFixed16RenderTargetHostScale = 1024.0f / 32767.0f;
+
+/**
  * Reports whether a resolve writes the integers that a k_16_16_16_16 render target stores.
  *
  * The render target holds signed fixed point numbers with 10 fraction bits. An exponent bias of 10
