@@ -529,6 +529,7 @@ REX_TEST_CASE("Without MSAA a covered pixel has its center inside by the top lef
   // Without the setting the host does not move them.
   REQUIRE(draw.settings.half_pixel_offset.Set(false));
   CHECK(Bounds(draw.Draw(Corners(-0.5f, -0.5f, 63.5f, 31.5f))) == kNone);
+  REQUIRE(draw.settings.half_pixel_offset.Reset());
 }
 
 REX_TEST_CASE("With MSAA or resolution scaling only whole pixels are covered", "[gpu]") {
