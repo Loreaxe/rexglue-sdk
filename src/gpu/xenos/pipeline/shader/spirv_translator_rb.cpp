@@ -2486,8 +2486,8 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
     id_vector_temp_.resize(4, builder_->makeFloatConstant(-32.0f));
     spv::Id const_float4_minus_32 = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
     id_vector_temp_.clear();
-    id_vector_temp_.resize(4, builder_->makeFloatConstant(32.0f));
-    spv::Id const_float4_32 = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
+    id_vector_temp_.resize(4, builder_->makeFloatConstant(32767.0f / 1024.0f));
+    spv::Id const_float4_max = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
     id_vector_temp_.clear();
     spv::Id color_scaled = builder_->CreateNoContractionBinOp(
         spv::Op::OpVectorTimesScalar, type_float4,
@@ -2497,8 +2497,8 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
                 spv::Op::OpSelect, type_float4,
                 builder_->createUnaryOp(spv::Op::OpIsNan, type_bool4, color_float4), const_float4_0,
                 color_float4),
-            const_float4_minus_32, const_float4_32),
-        builder_->makeFloatConstant(32767.0f / 32.0f));
+            const_float4_minus_32, const_float4_max),
+        builder_->makeFloatConstant(1024.0f));
     id_vector_temp_.clear();
     id_vector_temp_.resize(4, builder_->makeFloatConstant(-0.5f));
     spv::Id unorm_round_offset_negative_float4 =
@@ -2783,8 +2783,7 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
   auto unpack_16 = [&](bool is_64bpp) -> std::array<spv::Id, 4> {
     std::array<spv::Id, 4> unpacked = {const_float_0, const_float_0, const_float_0, const_float_1};
     spv::Id component_width = builder_->makeUintConstant(16);
-    spv::Id component_scale = builder_->makeFloatConstant(32.0f / 32767.0f);
-    spv::Id component_min = builder_->makeFloatConstant(-1.0f);
+    spv::Id component_scale = builder_->makeFloatConstant(1.0f / 1024.0f);
     std::array<spv::Id, 2> color_packed_signed;
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
       color_packed_signed[j] =
@@ -2799,8 +2798,6 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
                                     color_packed_signed[j >> 1],
                                     builder_->makeUintConstant(16 * (j & 1)), component_width)),
           component_scale);
-      component = builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
-                                                 component_min, component);
       unpacked[j] = component;
     }
     return unpacked;

@@ -647,7 +647,7 @@ void DXBCShaderTranslator::ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 pac
         a_.OpIBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
         a_.OpIToF(color_components_dest, dxbc::Src::R(color_temp));
-        a_.OpMul(color_components_dest, dxbc::Src::R(color_temp), dxbc::Src::LF(32.0f / 32767.0f));
+        a_.OpMul(color_components_dest, dxbc::Src::R(color_temp), dxbc::Src::LF(1.0f / 1024.0f));
       } break;
       case Format::k_16_16_FLOAT:
       case Format::k_16_16_16_16_FLOAT: {
@@ -756,7 +756,7 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
         for (u32 j = 0; j < component_count; ++j) {
           a_.OpGE(temp2_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(0.0f));
           a_.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
-          a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(32767.0f / 32.0f),
+          a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(1024.0f),
                    temp2_src);
           dxbc::Dest packed_dest_half(
               dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));

@@ -35,9 +35,6 @@ float XeResolveExpBiasFactor() {
   return asfloat(((int(xe_resolve_dest_info) << 10) >> 26 << 23) + 0x3F800000);
 }
 
-// The lowest 16_16 and 16_16_16_16 value. The range of the console is -32 to 32.
-#define XE_FIXED_16_MIN -32.0
-
 float4 XeUnpackUNorm8888(uint value) {
   return float4((uint4(value, value, value, value) >> uint4(0u, 8u, 16u, 24u)) & 255u) *
          (1.0 / 255.0);
@@ -63,11 +60,8 @@ float4 XeUnpackFloat1010102(uint value) {
   return float4(XeUnpackFloat10(uint4(value, value, value, value) >> uint4(0u, 10u, 20u, 0u)).xyz,
                 float(value >> 30u) * (1.0 / 3.0));
 }
-// The high 16 bits of each value.
-float4 XeUnpackFixed16(uint4 values) {
-  return max(float4(XE_FIXED_16_MIN, XE_FIXED_16_MIN, XE_FIXED_16_MIN, XE_FIXED_16_MIN),
-             float4(int4(values) >> 16) * (32.0 / 32767.0));
-}
+// The high 16 bits of each value, signed numbers with 10 fraction bits.
+float4 XeUnpackFixed16(uint4 values) { return float4(int4(values) >> 16) * (1.0 / 1024.0); }
 
 // Colors of the pixels of a thread.
 struct XeResolveColors {
