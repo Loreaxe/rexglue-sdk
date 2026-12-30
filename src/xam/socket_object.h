@@ -265,7 +265,10 @@ struct SocketObject final : kernel::IXAMObject {
   bool StartReceive(kernel::IObjectTable& table, kernel::ObjectPin pin, u8* buf, u32 buf_len,
                     u32 flags, ReceiveCompletion complete);
 
-  /** Reports whether an overlapped receive has not completed. */
+  /**
+   * Reports whether an overlapped receive has not completed. Once it returns false, the last
+   * receive no longer touches its overlapped block, its event and its buffers.
+   */
   bool IsReceivePending();
 
   /**

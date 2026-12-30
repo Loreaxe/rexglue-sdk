@@ -60,7 +60,7 @@ struct PendingReceive {
   kernel::ObjectPin pin;                      /**< The pin on the socket. */
   std::unique_ptr<rex::platform::Event> wake; /**< Set to end the wait of the thread. */
   ReceiveCompletion complete;                 /**< Called once with the outcome. */
-  std::atomic<bool> completed = false;        /**< Set by the thread after complete. */
+  std::atomic<bool> completed = false;        /**< Set by the thread, which then calls complete. */
   std::jthread thread;                        /**< The thread that waits and receives. */
 };
 
@@ -396,9 +396,14 @@ void FromHost(const sockaddr_in& host, N_XSOCKADDR& name) {
   std::memcpy(name.sa_data + sizeof(host.sin_port), &host.sin_addr, sizeof(host.sin_addr));
 }
 
+/**
+ * Ends a receive on its own thread. Completing it wakes the title, whose next receive must not find
+ * this one pending, so it counts as completed first. Whoever sees that joins the thread and with it
+ * waits for complete.
+ */
 void Finish(PendingReceive& receive, const ReceiveResult& result) {
-  receive.complete(result);
   receive.completed.store(true, std::memory_order_release);
+  receive.complete(result);
 }
 
 void ReceiveWhenReady(const std::stop_token& stop, const SocketObject& sock,
@@ -1010,7 +1015,15 @@ bool SocketObject::StartReceive(kernel::IObjectTable& table, kernel::ObjectPin p
 
 bool SocketObject::IsReceivePending() {
   std::lock_guard lock(receive_mutex);
-  return pending_receive && !pending_receive->completed.load(std::memory_order_acquire);
+  if (!pending_receive) {
+    return false;
+  }
+  if (!pending_receive->completed.load(std::memory_order_acquire)) {
+    return true;
+  }
+  Join(*pending_receive);
+  pending_receive.reset();
+  return false;
 }
 
 SocketReady SocketObject::PollVirtual(SocketReady wanted) const {

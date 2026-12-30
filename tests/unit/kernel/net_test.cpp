@@ -1314,6 +1314,40 @@ REX_TEST_CASE("net: a second pending WSARecvFrom on a socket fails with WSAEWOUL
   });
 }
 
+REX_TEST_CASE("net: the next WSARecvFrom may follow the event of the last one at once",
+              "[kernel][net][overlapped]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const Receive r = PrepareReceive(c, 16, true);
+    const u32 sender = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(sender != kSocketError);
+    const u32 payload = c.Alloc(8);
+    const u32 address = LoopbackAddress(c, r.port);
+    const u32 events = c.Alloc(4);
+    c.Store32(events, r.event);
+    const u32 transferred = c.Alloc(4);
+    const u32 flags = c.Alloc(4);
+    REQUIRE(StartPendingReceive(c, r) == kWSAIOPending);
+    for (u32 i = 0; i < 5000; ++i) {
+      c.Store32(payload, i);
+      REQUIRE(c.XAM("NetDll_sendto", {0, sender, payload, 8, 0, address, 16}) == 8);
+      REQUIRE(c.XAM("NetDll_WSAWaitForMultipleEvents", {1, events, 0, 5000, 0}) == 0);
+      REQUIRE(c.XAM("NetDll_WSAGetOverlappedResult",
+                    {0, r.socket, r.overlapped, transferred, 0, flags}) == 1);
+      REQUIRE(c.Load32(transferred) == 8);
+      REQUIRE(c.Load32(c.Load32(r.buffers + 4)) == i);
+      REQUIRE(StartPendingReceive(c, r) == kWSAIOPending);
+      // The event of the last receive does not reach into this one.
+      REQUIRE(c.LoadAcquire32(r.overlapped) == kStatusPending);
+    }
+    CHECK_FALSE(Signaled(c, r.event, 0));
+    CHECK(c.XAM("NetDll_closesocket", {0, sender}) == 0);
+    Finish(c, r);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 REX_TEST_CASE("net: closesocket ends a pending WSARecvFrom with WSAECANCELLED",
               "[kernel][net][overlapped][close]") {
   KernelFixture fixture;
