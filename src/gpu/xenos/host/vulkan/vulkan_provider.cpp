@@ -61,6 +61,10 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
         provider->vulkan_instance_.get(), physical_devices[static_cast<size_t>(device_index)],
         with_gpu_emulation, with_presentation, settings);
   }
+  if (device_index >= 0 && !provider->vulkan_device_) {
+    REXUI_WARN("Vulkan physical device {} does not exist or is not supported, choosing one",
+               device_index);
+  }
 
   if (!provider->vulkan_device_) {
     std::vector<VkPhysicalDevice> physical_devices_ordered = physical_devices;
