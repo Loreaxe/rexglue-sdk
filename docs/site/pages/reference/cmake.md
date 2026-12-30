@@ -304,6 +304,7 @@ Makes the `operator new` and `operator delete` of the target call the shared hos
 - Static libraries are skipped.
 - `rexglue_configure_target` and `rexglue_configure_module_target` call it.
 - Call it on each shared library of your own that passes allocated objects, such as a `std::string` or a `std::unique_ptr`, to or from the SDK.
+- It does nothing when the SDK was built with `REXGLUE_REPLACE_OPERATOR_NEW` off.
 
 ### `rexglue_set_rpath`
 
@@ -403,6 +404,7 @@ These options apply when you build the SDK itself.
 | `REXGLUE_TRACY_OPTIONAL` | `OFF` | Windows only. The SDK libraries delay-load `TracyClient.dll`, so a program starts without the profiler when the file is missing. A library of the program that calls Tracy itself needs the same: `/DELAYLOAD:TracyClient.dll`, `delayimp.lib` and `cmake/tracy_absent.cpp` of the SDK sources. |
 | `REXGLUE_PROFILE_RELEASE` | `OFF` | Keeps Tracy, `REXGLUE_ENABLE_PROFILING` and the perf counters in the Release configuration too. |
 | `REX_PHYSICAL_OFFSET_IN_CODE` | `ON` on Linux and Android aarch64 | Linux and Android aarch64 only. Selects how guest addresses at or above `0xE0000000` are translated. `ON` runs with every host page size, `OFF` with 4 KiB pages only. See [Address Translation](../runtime/memory.md#address-translation). |
+| `REXGLUE_REPLACE_OPERATOR_NEW` | `ON` | Sends `operator new` and `operator delete` of the SDK binaries to the host allocator, which counts memory by tag. Turn it off when a program that is not built with the SDK loads the SDK libraries. Its C++ runtime may be bound to the C allocator already, and memory made by one and freed by the other stops the program. With `OFF` the counters see only `HostAlloc`. |
 | `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Builds the perf counter registry and its UI overlay in every configuration except Release. |
 | `REXGLUE_ANDROID_HOST_TOOL` | `ON` | Android only. Builds `rexglue` for the build machine too and installs it to `host/bin`. With `OFF` the build needs only the NDK and no compiler for the build machine that can build the SDK, and the package has no `rexglue` for codegen. |
 | `REXGLUE_MACOS_VULKAN_RUNTIME` | `ON` | macOS only. Takes the Vulkan loader and MoltenVK from the Vulkan SDK and copies them into the install and next to each host. With `OFF` the build does not need the Vulkan SDK, and the Vulkan driver starts only when the host or the system has a loader. |

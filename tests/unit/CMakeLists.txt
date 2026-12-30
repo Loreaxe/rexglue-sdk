@@ -9,6 +9,9 @@ list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^(gpu/d3d12|kernel/cross_modul
 if (NOT REXGLUE_ENABLE_REXNET)
   list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^net/")
 endif ()
+if (NOT REXGLUE_REPLACE_OPERATOR_NEW)
+  list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^base/host_alloc_(forms_|module_)?test")
+endif ()
 list(
   APPEND
   _rex_unit_test_sources

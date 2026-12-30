@@ -56,6 +56,9 @@ set(REXGLUE_CAPSTONE_DIR
 )
 option(REXGLUE_TRACY_OPTIONAL "Windows: let the libraries load without TracyClient.dll" OFF)
 option(REXGLUE_PROFILE_RELEASE "Keep Tracy and the perf counters in the Release configuration" OFF)
+# Off for a program that is not built with the SDK and loads its libraries. Without the forwarders in
+# the program, the standard library may allocate with the C runtime what an SDK library then frees.
+option(REXGLUE_REPLACE_OPERATOR_NEW "Send operator new and delete to the SDK's host allocator" ON)
 option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
 option(REXGLUE_ENABLE_REXNET "Build the RexNet netplay module (requires a Rust toolchain)" OFF)
 option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)

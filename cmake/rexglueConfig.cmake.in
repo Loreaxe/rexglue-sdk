@@ -9,6 +9,10 @@ set(REXGLUE_CXX_COMPILER_VERSION "@CMAKE_CXX_COMPILER_VERSION@")
 set(REXGLUE_STDLIB "@REXGLUE_STDLIB@")
 set(REXGLUE_LIBSTDCXX_RELEASE "@REXGLUE_LIBSTDCXX_RELEASE@")
 
+# Whether the libraries send operator new and delete to the host allocator. The binaries of a
+# consumer have to do the same, see rexglue_link_host_allocator.
+set(REXGLUE_REPLACE_OPERATOR_NEW "@REXGLUE_REPLACE_OPERATOR_NEW@")
+
 # macOS only: whether the package holds the Vulkan loader and MoltenVK.
 set(REXGLUE_MACOS_VULKAN_RUNTIME "@REXGLUE_MACOS_VULKAN_RUNTIME@")
 set(REXGLUE_MOLTENVK_ICD

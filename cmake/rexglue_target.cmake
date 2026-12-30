@@ -185,8 +185,12 @@ endfunction ()
 # rexglue_link_host_allocator(<target>)
 # Adds the operator new and delete forwarders to an executable or a shared library, so memory
 # allocated in one binary can be freed in another. Static libraries are skipped because they link
-# into a binary that has the forwarders.
+# into a binary that has the forwarders. Does nothing when the SDK was built with
+# REXGLUE_REPLACE_OPERATOR_NEW off: every binary then uses the allocator of the C++ runtime.
 function (rexglue_link_host_allocator target_name)
+  if (DEFINED REXGLUE_REPLACE_OPERATOR_NEW AND NOT REXGLUE_REPLACE_OPERATOR_NEW)
+    return()
+  endif ()
   get_target_property(target_type ${target_name} TYPE)
   if (target_type STREQUAL "EXECUTABLE"
       OR target_type STREQUAL "SHARED_LIBRARY"

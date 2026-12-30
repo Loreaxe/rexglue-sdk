@@ -277,7 +277,8 @@ endfunction ()
 rexglue_audit_export_visibility()
 
 # Requires the host allocator forwarders in every executable and shared or module library the SDK
-# builds, since a binary without them frees blocks of other binaries with the CRT.
+# builds, since a binary without them frees blocks of other binaries with the CRT. With
+# REXGLUE_REPLACE_OPERATOR_NEW off no binary may have them, for the same reason.
 function (rexglue_audit_host_allocator)
   # This one models a library that is no module of the SDK, and has no forwarders.
   set(allocator_exempt rexmod-test-nomodule)
@@ -299,7 +300,11 @@ function (rexglue_audit_host_allocator)
         set(has_stub TRUE)
       endif ()
     endforeach ()
-    if (NOT has_stub)
+    if (has_stub AND NOT REXGLUE_REPLACE_OPERATOR_NEW)
+      message(FATAL_ERROR "link audit: ${target_name} has the host allocator forwarders, and "
+                          "REXGLUE_REPLACE_OPERATOR_NEW is off"
+      )
+    elseif (NOT has_stub AND REXGLUE_REPLACE_OPERATOR_NEW)
       list(APPEND missing ${target_name})
     endif ()
   endforeach ()
