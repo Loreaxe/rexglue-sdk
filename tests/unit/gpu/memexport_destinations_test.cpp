@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -438,6 +439,36 @@ REX_TEST_CASE("Memexporting draws copy guest indices only when an export may wri
       draw_state::MemExportRange((u32{0xA0000000} >> 2) | 0x1000, 0x400)};
   CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x4100, 0x20, false, mirrored, kSize));
   CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
+}
+
+REX_TEST_CASE("A draw of integers into a 16 bit fixed point target is not skipped", "[gpu]") {
+  const auto ucode = rex::test::BuildPixelUcode(1, 1);
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disasm;
+  shader.AnalyzeUcode(disasm, {});
+  REQUIRE(shader.GetTextureBindings().size() == 1);
+
+  const auto is_required = [&](rex::xenos::ColorRenderTargetFormat target,
+                               rex::xenos::TextureFormat format, u32 num_format) {
+    auto regs = std::make_unique<rex::xenos::RegisterFile>();
+    rex::xenos::reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = target;
+    (*regs)[rex::xenos::reg::RB_COLOR_INFO::kRegisterIndex] = color_info.value;
+    rex::xenos::TextureFetch fetch{};
+    fetch.format = format;
+    fetch.num_format = num_format;
+    std::memcpy(&(*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
+                &fetch, sizeof(fetch));
+    CHECK_FALSE(draw_state::IsDrawOfStoredIntegers(*regs, nullptr));
+    return draw_state::IsDrawOfStoredIntegers(*regs, &shader);
+  };
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::TextureFormat;
+  CHECK(is_required(ColorRenderTargetFormat::k_16_16_16_16, TextureFormat::k_16_16_16_16, 1));
+  CHECK_FALSE(is_required(ColorRenderTargetFormat::k_16_16_16_16, TextureFormat::k_16_16_16_16, 0));
+  CHECK_FALSE(is_required(ColorRenderTargetFormat::k_16_16_16_16, TextureFormat::k_8_8_8_8, 1));
+  CHECK_FALSE(is_required(ColorRenderTargetFormat::k_8_8_8_8, TextureFormat::k_16_16_16_16, 1));
 }
 
 REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu]") {

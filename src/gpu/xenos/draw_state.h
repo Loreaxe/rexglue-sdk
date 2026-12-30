@@ -862,11 +862,30 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 }
 
 /**
+ * Whether a draw moves integers from a texture into a k_16_16_16_16 render target. These are data
+ * that a title draws once and keeps, such as the blocks of a compressed texture that it puts into
+ * an atlas. Skipping one leaves a hole that no later frame fills. Needs analyzed ucode.
+ *
+ * @param regs The registers of the draw.
+ * @param pixel_shader The pixel shader of the draw, or null.
+ */
+inline bool IsDrawOfStoredIntegers(const xenos::RegisterFile& regs, const Shader* pixel_shader) {
+  return pixel_shader &&
+         regs.Get<xenos::reg::RB_COLOR_INFO>().color_format ==
+             xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
+         std::ranges::any_of(pixel_shader->GetTextureBindings(), [&](const auto& binding) {
+           const xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
+           return fetch.num_format && fetch.format == xenos::TextureFormat::k_16_16_16_16;
+         });
+}
+
+/**
  * Whether a pipeline may be created on a background thread, its draws skipped until then. A
  * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
  * memexporting shader is created at the draw. So is the pipeline of a draw the driver requires:
- * after a skipped render target transfer, to prevent stale contents in the target, and while the
- * title's CPU is about to read a resolve, as that picture is not drawn again. Needs analyzed ucode.
+ * after a skipped render target transfer, to prevent stale contents in the target, while the
+ * title's CPU is about to read a resolve, as that picture is not drawn again, and one that moves
+ * integers, see IsDrawOfStoredIntegers. Needs analyzed ucode.
  *
  * @param vertex_shader The vertex shader of the pipeline.
  * @param pixel_shader The pixel shader of the pipeline, or null.

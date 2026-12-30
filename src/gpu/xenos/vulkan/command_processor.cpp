@@ -3382,9 +3382,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
   REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
 
-  // The title's CPU reads the resolve of these draws, which are not issued again.
+  // The title's CPU reads the resolve of these draws, which are not issued again. Neither are draws
+  // of integers.
   const bool draw_required = render_target_cache_->IsLastUpdateTransferSkipped() ||
-                             graphics_system_->GetResolveReads().ExpectsThisResolve();
+                             graphics_system_->GetResolveReads().ExpectsThisResolve() ||
+                             draw_state::IsDrawOfStoredIntegers(*register_file_, pixel_shader);
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;

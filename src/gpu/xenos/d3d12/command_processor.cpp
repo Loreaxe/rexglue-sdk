@@ -2279,9 +2279,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   } else {
     bound_depth_and_color_render_target_bits = 0;
   }
-  // The title's CPU reads the resolve of these draws, which are not issued again.
+  // The title's CPU reads the resolve of these draws, which are not issued again. Neither are draws
+  // of integers.
   const bool draw_required = render_target_cache_->IsLastUpdateTransferSkipped() ||
-                             graphics_system_->GetResolveReads().ExpectsThisResolve();
+                             graphics_system_->GetResolveReads().ExpectsThisResolve() ||
+                             draw_state::IsDrawOfStoredIntegers(*register_file_, pixel_shader);
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
   if (!pipeline_cache_->ConfigurePipeline(
