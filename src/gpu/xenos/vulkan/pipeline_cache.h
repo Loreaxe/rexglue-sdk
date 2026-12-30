@@ -266,6 +266,8 @@ class VulkanPipelineCache {
   /** Creation request passed from the command processor thread to the creation threads. */
   struct PipelineCreationArguments {
     u8 priority = 0;
+    /** Queued by the shader storage, not by a draw. */
+    bool from_storage = false;
     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
     const IPipelineLayoutProvider* pipeline_layout = nullptr;
     const VulkanShader::VulkanTranslation* vertex_shader = nullptr;
@@ -390,6 +392,13 @@ class VulkanPipelineCache {
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+
+  /** Has the creation threads create the stored pipelines while the title runs. */
+  void QueueStoredPipelines(std::vector<PipelineCreationArguments>& pipeline_creations);
+  /** One queued stored pipeline was created or failed. Any thread. */
+  void FinishStoredPipeline(bool created);
+  StoredPipelineLoad stored_pipeline_load_;
+  u64 stored_pipeline_load_start_ = 0;
 
   /** Makes one pending pipeline ready for a draw that cannot be skipped. */
   void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);

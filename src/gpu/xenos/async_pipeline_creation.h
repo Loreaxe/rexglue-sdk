@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
 
 #include <rex/types.h>
@@ -93,5 +94,49 @@ bool AwaitAsyncPipelineForDraw(AsyncPipelineCreation& creation, std::mutex& lock
   done.wait(guard, [&creation]() { return !creation.IsPending(); });
   return true;
 }
+
+/**
+ * Whether a draw makes its pending pipeline ready now instead of being skipped until it is. A
+ * pipeline the title only now asks for may be skipped where the draw allows it. One from the
+ * storage is not: the whole load is still to come when the title starts to draw, and pictures would
+ * be held back until its end.
+ */
+constexpr bool DoesDrawAwaitPipeline(bool async_allowed, bool from_storage) {
+  return !async_allowed || from_storage;
+}
+
+/** Counts the stored pipelines that are created while the title already runs. */
+class StoredPipelineLoad {
+ public:
+  struct Totals {
+    size_t requested;
+    size_t created;
+  };
+
+  /** Before the first of them is queued. */
+  void Begin(size_t count) {
+    requested_ = count;
+    created_.store(0, std::memory_order_relaxed);
+    pending_.store(count, std::memory_order_release);
+  }
+  /**
+   * One of them was created or failed. Any thread, once for each.
+   *
+   * @return True for the last one, whose caller then sees the totals of all.
+   */
+  bool Finish(bool created) {
+    if (created) {
+      created_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return pending_.fetch_sub(1, std::memory_order_acq_rel) == 1;
+  }
+  size_t GetPending() const { return pending_.load(std::memory_order_acquire); }
+  Totals GetTotals() const { return {requested_, created_.load(std::memory_order_relaxed)}; }
+
+ private:
+  size_t requested_ = 0;
+  std::atomic<size_t> created_{0};
+  std::atomic<size_t> pending_{0};
+};
 
 }  // namespace rex::gpu

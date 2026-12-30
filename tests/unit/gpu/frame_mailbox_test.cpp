@@ -118,4 +118,20 @@ REX_TEST_CASE("A frame mailbox counts what became of the frames", "[gpu]") {
   CHECK(counts.frames == 3);
   CHECK(counts.incomplete == 1);
   CHECK(counts.failed == 1);
+  CHECK(counts.stored_pipelines == 0);
+  CHECK(counts.stored_pipelines_pending == 0);
+}
+
+REX_TEST_CASE("A frame mailbox counts the stored pipelines still to come", "[gpu]") {
+  FrameMailbox mailbox;
+  mailbox.SetStoredPipelines(3);
+  mailbox.CountStoredPipelineDone();
+  rex::gpu::FrameDeliveryCounts counts = mailbox.GetCounts();
+  CHECK(counts.stored_pipelines == 3);
+  CHECK(counts.stored_pipelines_pending == 2);
+  // A title that ends before the last one leaves none behind.
+  mailbox.SetStoredPipelines(0);
+  counts = mailbox.GetCounts();
+  CHECK(counts.stored_pipelines == 0);
+  CHECK(counts.stored_pipelines_pending == 0);
 }

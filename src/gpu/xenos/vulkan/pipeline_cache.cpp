@@ -36,6 +36,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
 #include <rex/bit.h>
+#include <rex/gpu/frame_mailbox.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include <rex/memory.h>
@@ -464,7 +465,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     pipeline_creations.push_back(creation_arguments);
   }
 
-  if (!pipeline_creations.empty()) {
+  if (!pipeline_creations.empty() && !blocking && !creation_threads_.empty()) {
+    QueueStoredPipelines(pipeline_creations);
+  } else if (!pipeline_creations.empty()) {
     u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
     if (!logical_processor_count) {
       logical_processor_count = 6;
@@ -478,10 +481,6 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       creation_thread_count = std::min(
           static_cast<u32>(command_processor_.GetVulkanSettings().pipeline_creation_threads.Get()),
           logical_processor_count);
-    }
-    if (!blocking) {
-      // No deferred pipeline handles at draw time, so preload completes even when not blocking.
-      creation_thread_count = std::max(creation_thread_count, static_cast<size_t>(1));
     }
     creation_thread_count = std::min(creation_thread_count, pipeline_creations.size());
 
@@ -550,6 +549,44 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   storage_.write_thread->SetName("Vulkan Storage writer");
 }
 
+void VulkanPipelineCache::QueueStoredPipelines(
+    std::vector<PipelineCreationArguments>& pipeline_creations) {
+  stored_pipeline_load_start_ = rex::Clock::GetHostTickCount();
+  stored_pipeline_load_.Begin(pipeline_creations.size());
+  if (FrameMailbox* mailbox = command_processor_.GetGraphicsDriver().GetFrameMailbox()) {
+    mailbox->SetStoredPipelines(static_cast<u32>(pipeline_creations.size()));
+  }
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    for (PipelineCreationArguments& creation_arguments : pipeline_creations) {
+      Pipeline& pipeline = creation_arguments.pipeline->second;
+      pipeline.pipeline_layout.store(creation_arguments.pipeline_layout, std::memory_order_release);
+      pipeline.creation.MarkQueued();
+      // Behind every pipeline a draw asks for: those hold pictures back until they are created.
+      creation_arguments.priority = pipeline_priority::kPriorityLowest;
+      creation_arguments.from_storage = true;
+      creation_queue_.push(creation_arguments);
+    }
+  }
+  creation_request_cond_.notify_all();
+}
+
+void VulkanPipelineCache::FinishStoredPipeline(bool created) {
+  if (FrameMailbox* mailbox = command_processor_.GetGraphicsDriver().GetFrameMailbox()) {
+    mailbox->CountStoredPipelineDone();
+  }
+  if (!stored_pipeline_load_.Finish(created)) {
+    return;
+  }
+  const StoredPipelineLoad::Totals totals = stored_pipeline_load_.GetTotals();
+  REXGPU_INFO(
+      "Created {} graphics pipelines from Vulkan storage ({} requested) in {} milliseconds, while "
+      "the title ran",
+      totals.created, totals.requested,
+      (rex::Clock::GetHostTickCount() - stored_pipeline_load_start_) * 1000 /
+          rex::Clock::GetHostTickFrequency());
+}
+
 void VulkanPipelineCache::ShutdownShaderStorage() {
   storage_.Shutdown();
 }
@@ -594,6 +631,13 @@ void VulkanPipelineCache::Shutdown() {
     creation_threads_shutdown_from_ = SIZE_MAX;
   }
   creation_completion_event_.reset();
+  if (stored_pipeline_load_.GetPending() != 0) {
+    // Those dropped with the queue are not counted one by one.
+    if (FrameMailbox* mailbox = command_processor_.GetGraphicsDriver().GetFrameMailbox()) {
+      mailbox->SetStoredPipelines(0);
+    }
+    stored_pipeline_load_.Begin(0);
+  }
 
   ShutdownShaderStorage();
 
@@ -896,7 +940,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
       draw_required);
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](const std::pair<const PipelineDescription, Pipeline>& queued) {
-    if (!async_allowed && queued.second.creation.IsPending()) {
+    if (queued.second.creation.IsPending() &&
+        DoesDrawAwaitPipeline(async_allowed, queued.second.failure.IsFromStorage())) {
       AwaitPendingPipeline(const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued));
     }
   };
@@ -1021,17 +1066,21 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
 void VulkanPipelineCache::AwaitPendingPipeline(
     std::pair<const PipelineDescription, Pipeline>& pipeline) {
-  AwaitAsyncPipelineForDraw(pipeline.second.creation, creation_request_lock_, creation_done_cond_,
-                            [&]() {
-                              PipelineCreationArguments creation_arguments;
-                              if (TryGetPipelineCreationArgumentsForDescription(
-                                      pipeline.first, &pipeline, creation_arguments) &&
-                                  CreatePipeline(creation_arguments)) {
-                                REX_PERF_INC("pipelines_created_on_gpu_thread");
-                              } else {
-                                pipeline.second.failure.MarkFailed();
-                              }
-                            });
+  AwaitAsyncPipelineForDraw(
+      pipeline.second.creation, creation_request_lock_, creation_done_cond_, [&]() {
+        PipelineCreationArguments creation_arguments;
+        const bool created = TryGetPipelineCreationArgumentsForDescription(
+                                 pipeline.first, &pipeline, creation_arguments) &&
+                             CreatePipeline(creation_arguments);
+        if (created) {
+          REX_PERF_INC("pipelines_created_on_gpu_thread");
+        } else {
+          pipeline.second.failure.MarkFailed();
+        }
+        if (pipeline.second.failure.IsFromStorage()) {
+          FinishStoredPipeline(created);
+        }
+      });
 }
 
 void VulkanPipelineCache::AwaitPipelineCreation() {
@@ -2248,12 +2297,16 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
     }
 
     Pipeline& pipeline = creation_arguments.pipeline->second;
-    if (!CreatePipeline(creation_arguments)) {
+    const bool created = CreatePipeline(creation_arguments);
+    if (!created) {
       // Before the creation is marked done, so the next draw sees the failure.
       pipeline.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
       pipeline.failure.MarkFailed();
     }
     FinishAsyncPipelineCreation(pipeline.creation, creation_request_lock_, creation_done_cond_);
+    if (creation_arguments.from_storage) {
+      FinishStoredPipeline(created);
+    }
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);

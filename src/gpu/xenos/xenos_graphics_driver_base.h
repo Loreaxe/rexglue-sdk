@@ -121,6 +121,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    */
   void DeliverFrame(SwapResult result);
 
+  /** The mailbox that counts for the host, or null when nobody gave one. */
+  FrameMailbox* GetFrameMailbox() const { return frame_mailbox_; }
+
   xenos::RegisterFile* GetRegisterFile() { return &register_file_; }
   CommandProcessor* GetCommandProcessor() const { return command_processor_.get(); }
   ResolveReads& GetResolveReads() { return resolve_reads_; }

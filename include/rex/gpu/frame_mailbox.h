@@ -22,6 +22,10 @@ struct FrameDeliveryCounts {
   u32 frames = 0;     /**< Frames the title ended. */
   u32 incomplete = 0; /**< Of these, held back because a pipeline of a draw is not ready. */
   u32 failed = 0;     /**< Of these, finished and wanted, but not copied to host memory. */
+  /** Pipelines of earlier sessions the driver creates at the start of this one. Does not wrap. */
+  u32 stored_pipelines = 0;
+  /** Of these, not created yet. A draw that needs one waits, and no frame ends meanwhile. */
+  u32 stored_pipelines_pending = 0;
 };
 
 /**
@@ -88,9 +92,21 @@ class FrameMailbox {
   void CountIncomplete() { incomplete_.fetch_add(1, std::memory_order_relaxed); }
   void CountFailed() { failed_.fetch_add(1, std::memory_order_relaxed); }
 
+  /** States how many stored pipelines are about to be created, before the first of them is. */
+  void SetStoredPipelines(u32 count) {
+    stored_pipelines_.store(count, std::memory_order_relaxed);
+    stored_pipelines_pending_.store(count, std::memory_order_relaxed);
+  }
+  /** One of them was created, or failed. Any thread, once for each. */
+  void CountStoredPipelineDone() {
+    stored_pipelines_pending_.fetch_sub(1, std::memory_order_relaxed);
+  }
+
   FrameDeliveryCounts GetCounts() const {
     return {frames_.load(std::memory_order_relaxed), incomplete_.load(std::memory_order_relaxed),
-            failed_.load(std::memory_order_relaxed)};
+            failed_.load(std::memory_order_relaxed),
+            stored_pipelines_.load(std::memory_order_relaxed),
+            stored_pipelines_pending_.load(std::memory_order_relaxed)};
   }
 
  private:
@@ -98,6 +114,8 @@ class FrameMailbox {
   std::atomic<u32> frames_{0};
   std::atomic<u32> incomplete_{0};
   std::atomic<u32> failed_{0};
+  std::atomic<u32> stored_pipelines_{0};
+  std::atomic<u32> stored_pipelines_pending_{0};
   std::mutex mutex_;
   bool fresh_ = false;
   FrameImage newest_;

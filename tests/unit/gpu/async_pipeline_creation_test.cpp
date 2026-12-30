@@ -203,3 +203,40 @@ REX_TEST_CASE("Each pipeline is created once when draws race creation threads", 
   }
   CHECK(created_once == kPipelineCount);
 }
+
+REX_TEST_CASE("A draw waits for a stored pipeline and may be skipped for a new one", "[gpu]") {
+  using rex::gpu::DoesDrawAwaitPipeline;
+  CHECK(DoesDrawAwaitPipeline(true, true));
+  CHECK(DoesDrawAwaitPipeline(false, true));
+  CHECK(DoesDrawAwaitPipeline(false, false));
+  CHECK_FALSE(DoesDrawAwaitPipeline(true, false));
+}
+
+REX_TEST_CASE("The last stored pipeline, and no other, sees the totals", "[gpu]") {
+  constexpr size_t kCount = 4000;
+  rex::gpu::StoredPipelineLoad load;
+  CHECK(load.GetPending() == 0);
+  load.Begin(kCount);
+  std::atomic<size_t> next{0};
+  std::atomic<u32> last{0};
+  std::atomic<bool> totals_right{false};
+  std::vector<std::thread> threads;
+  for (u32 i = 0; i < 4; ++i) {
+    threads.emplace_back([&]() {
+      for (size_t at = next.fetch_add(1); at < kCount; at = next.fetch_add(1)) {
+        // Every tenth fails.
+        if (load.Finish(at % 10 != 0)) {
+          last.fetch_add(1);
+          const rex::gpu::StoredPipelineLoad::Totals totals = load.GetTotals();
+          totals_right = totals.requested == kCount && totals.created == kCount - kCount / 10;
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  CHECK(last.load() == 1);
+  CHECK(totals_right.load());
+  CHECK(load.GetPending() == 0);
+}

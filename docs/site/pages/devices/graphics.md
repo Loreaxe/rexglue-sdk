@@ -122,6 +122,8 @@ if (graphics->TakeFrame(image)) {
 | `frames` | Frames the game ended |
 | `incomplete` | Of these, frames held back because the pipeline of a draw is still being created. See `gpu.vulkan.async_skip_incomplete_frames`. |
 | `failed` | Of these, finished frames that could not be copied |
+| `stored_pipelines` | Pipelines of earlier sessions, created in the background from the start of the title. Does not wrap. |
+| `stored_pipelines_pending` | Of these, the ones still to be created. A draw that needs one waits for it, so no frame may end for that long. |
 
 The counts wrap around, so compare two readings.
 
