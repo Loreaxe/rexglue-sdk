@@ -374,6 +374,9 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
                   "MSAA support, and fragment shader interlock fallback is unavailable");
     }
   }
+  if (!IsPathAllowed(path_, GetXenosSettings())) {
+    return false;
+  }
 
   VkDescriptorSetLayoutBinding descriptor_set_layout_bindings[2];
   descriptor_set_layout_bindings[0].binding = 0;

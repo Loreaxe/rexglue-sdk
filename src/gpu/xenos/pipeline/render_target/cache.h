@@ -162,6 +162,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void UnbindRenderTargetsAfterRT0();
 
+  /**
+   * Whether the driver may run on the path it chose. It says why not in the log.
+   * @param path The path after every fallback.
+   * @param settings Holds gpu.xenos.allow_interlock_path.
+   * @return False when the title must go without this driver.
+   */
+  static bool IsPathAllowed(Path path, const XenosSettings& settings);
+
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, const SharedMemory& shared_memory,

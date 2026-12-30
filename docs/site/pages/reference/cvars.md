@@ -250,6 +250,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |
+| `gpu.xenos.allow_interlock_path` | `bool` | `true` | init only | Let the driver draw through the pixel shader interlock path (`fsi` with Vulkan, `rov` with Direct3D 12). When off, no title attaches where the driver would use it, by a setting or by itself. |
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |

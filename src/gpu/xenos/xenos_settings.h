@@ -111,6 +111,10 @@ class XenosSettings : public SettingOwner {
               "Convert float24 depth in pixel shader");
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
+  REX_SETTING(bool, allow_interlock_path, true,
+              "Let the driver draw through the pixel shader interlock (\"fsi\" or \"rov\") path. When "
+              "false, no title attaches where the driver would use it, by a setting or by itself",
+              kInitOnly);
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,
               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
   REX_SETTING(bool, snorm16_render_target_full_range, true,

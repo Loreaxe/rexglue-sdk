@@ -352,6 +352,16 @@ RenderTargetCache::~RenderTargetCache() {
   ShutdownCommon();
 }
 
+bool RenderTargetCache::IsPathAllowed(Path path, const XenosSettings& settings) {
+  if (path != Path::kPixelShaderInterlock || settings.allow_interlock_path.Get()) {
+    return true;
+  }
+  REXGPU_ERROR(
+      "The driver would draw through the pixel shader interlock path on this device, which "
+      "gpu.xenos.allow_interlock_path does not allow");
+  return false;
+}
+
 void RenderTargetCache::InitializeCommon() {
   REX_ASSERT(ownership_ranges_.empty());
   ownership_ranges_.emplace(std::piecewise_construct, std::forward_as_tuple(static_cast<u32>(0)),

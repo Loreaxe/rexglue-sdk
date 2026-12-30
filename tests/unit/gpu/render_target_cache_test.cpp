@@ -1143,3 +1143,14 @@ REX_TEST_CASE("A partly covering depth clear cuts the depth and keeps the strip"
   CHECK(fixture.DepthTransfers()[0].cutout.width_pixels == 1200);
   CHECK(fixture.DepthTransfers()[0].cutout.height_pixels == 720);
 }
+
+REX_TEST_CASE("the interlock path is refused only where the app does not allow it", "[gpu]") {
+  using rex::gpu::RenderTargetCache;
+  XenosOwner settings;
+  CHECK(RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kHostRenderTargets, settings));
+  CHECK(RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kPixelShaderInterlock, settings));
+  REQUIRE(settings.allow_interlock_path.Set(false));
+  CHECK(RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kHostRenderTargets, settings));
+  CHECK_FALSE(
+      RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kPixelShaderInterlock, settings));
+}
