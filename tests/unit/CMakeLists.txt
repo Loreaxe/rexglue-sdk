@@ -315,7 +315,7 @@ target_compile_options(
 # Tells the tests that the SDK objects they link have perf counters.
 if (REXGLUE_ENABLE_PERF_COUNTERS)
   target_compile_definitions(
-    unit_tests PRIVATE $<$<NOT:$<CONFIG:Release>>:REX_TEST_PERF_COUNTERS_BUILD>
+    unit_tests PRIVATE $<${REXGLUE_PROFILED_CONFIG}:REX_TEST_PERF_COUNTERS_BUILD>
   )
 endif ()
 
