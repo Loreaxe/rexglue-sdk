@@ -13,9 +13,12 @@
 
 #include <atomic>
 #include <latch>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "kernel/kernel_init.h"
+#include <rex/logging/logger.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/runtime_settings.h>
@@ -345,6 +348,66 @@ REX_TEST_CASE("MmQueryStatistics available pages track the title pages", "[kerne
   });
 }
 
+REX_TEST_CASE("MmQueryStatistics reports the memory of a console under a larger cap",
+              "[kernel][budget]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    GuestAddressSpace& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
+    memory.SetBudget(768);
+    CHECK(AvailablePages(c) == GuestAddressSpace::kConsoleTitlePages - memory.GetTitlePages());
+    BaseHeap* heap = memory.LookupHeap(0x10000000);
+    const u32 room = GuestAddressSpace::kConsoleTitlePages - memory.GetTitlePages();
+    u32 address = 0;
+    CHECKED_ELSE(heap->Alloc((room + 16) * 4096, 4096, kTitle, kRW, false, &address)) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    CHECK(AvailablePages(c) == 0);
+    CHECK(heap->Release(address));
+    CHECK(AvailablePages(c) == room);
+    memory.SetBudget(480);
+  });
+}
+
+REX_TEST_CASE("Passing the memory of a console and the cap are each logged once",
+              "[kernel][budget]") {
+  KernelFixture fixture;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 mark = sink.GetLatestSequence();
+  fixture.RunOnGuestThread([](Caller& c) {
+    GuestAddressSpace& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
+    memory.SetBudget(481);
+    BaseHeap* heap = VirtualHeap4K(memory);
+    const u32 room = GuestAddressSpace::kConsoleTitlePages - memory.GetTitlePages();
+    u32 filler = 0;
+    CHECKED_ELSE(heap->Alloc(room * 4096, 4096, kTitle, kRW, false, &filler)) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    for (int i = 0; i < 2; ++i) {
+      u32 past = 0;
+      CHECK(heap->Alloc(4096, 4096, kTitle, kRW, false, &past));
+      u32 refused = 0;
+      CHECK_FALSE(heap->Alloc(512 * 4096, 4096, kTitle, kRW, false, &refused));
+      CHECK(heap->Release(past));
+    }
+    CHECK(heap->Release(filler));
+    memory.SetBudget(480);
+  });
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(mark, captured);
+  int past_lines = 0;
+  int full_lines = 0;
+  for (const auto& message : captured) {
+    past_lines += message.text.find("Title memory passed the") != std::string::npos;
+    full_lines += message.text.find("Title memory is full") != std::string::npos;
+  }
+  CHECK(past_lines == 1);
+  CHECK(full_lines == 1);
+}
+
 REX_TEST_CASE("MmQueryStatistics without a cap reports the free physical pages",
               "[kernel][budget]") {
   KernelFixture fixture;
@@ -548,11 +611,12 @@ u32 BudgetPagesFor(u32 megabytes) {
 
 }  // namespace
 
-REX_TEST_CASE("The title memory setting rejects a budget above 512 MB", "[kernel][budget]") {
+REX_TEST_CASE("The title memory setting rejects a budget above 1024 MB", "[kernel][budget]") {
   {
     rex::test::TitleBoot boot;
-    CHECK_FALSE(rex::kernel::GetRuntimeSettings().title_memory_mb.Set(513));
+    CHECK_FALSE(rex::kernel::GetRuntimeSettings().title_memory_mb.Set(1025));
   }
+  CHECK(BudgetPagesFor(1024) == 1024 * 256);
   CHECK(BudgetPagesFor(512) == 512 * 256);
   CHECK(BudgetPagesFor(0) == 0);
 }

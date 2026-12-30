@@ -842,6 +842,8 @@ void GuestAddressSpace::GetHeapsPageStats(const BaseHeap* const* provided_heaps,
 void GuestAddressSpace::SetBudget(u32 megabytes) {
   budget_pages_.store(static_cast<u32>(std::min<u64>(u64{megabytes} * 256, UINT32_MAX)),
                       std::memory_order_relaxed);
+  logged_full_.store(false, std::memory_order_relaxed);
+  logged_past_console_.store(false, std::memory_order_relaxed);
 }
 
 u32 GuestAddressSpace::GetTitlePages() const {
@@ -857,9 +859,22 @@ bool GuestAddressSpace::ReserveBudgetPages(u32 pages) {
   u32 used = title_pages_.load(std::memory_order_relaxed);
   do {
     if (budget && used + pages > budget) {
+      if (!logged_full_.exchange(true, std::memory_order_relaxed)) {
+        DeferLog(rex::log::Level::kError,
+                 "Title memory is full: {} KB in use, {} KB more wanted, runtime.title_memory_mb "
+                 "allows {} KB",
+                 u64{used} * 4, u64{pages} * 4, u64{budget} * 4);
+      }
       return false;
     }
   } while (!title_pages_.compare_exchange_weak(used, used + pages, std::memory_order_relaxed));
+  if (used + pages > kConsoleTitlePages &&
+      !logged_past_console_.exchange(true, std::memory_order_relaxed)) {
+    DeferLog(rex::log::Level::kWarn,
+             "Title memory passed the {} KB of a console: {} KB in use. On a console this commit "
+             "fails",
+             u64{kConsoleTitlePages} * 4, (u64{used} + pages) * 4);
+  }
   return true;
 }
 

@@ -95,6 +95,7 @@ The runtime commits the first 256 KiB of `v80000000` and writes the value `0x2A6
 `runtime.title_memory_mb` caps the memory that a game can commit, in MiB.
 
 - When 0, there is no cap.
+- A console has 480. Under a larger cap, the game is still told the free memory of a console.
 - See [runtime](../reference/cvars.md#runtime) in the Settings Reference for the default and the range.
 - Allocations with the flag `kMemoryAllocationTitle` count against it.
 - Kernel pool memory counts when it comes from the title descriptor of the pool. That covers pool allocations from a thread of the game and the kernel objects those threads create. Pool memory of system threads does not count. See [Kernel Pool](kernel.md#kernel-pool).

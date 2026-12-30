@@ -865,8 +865,12 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
 
   VirtualHeap* GetPhysicalHeap();
 
+  /** Title memory of a console in 4 KB units: 512 MiB less the 32 MiB of the kernel. */
+  static constexpr u32 kConsoleTitlePages = 0x1E000;
+
   /**
-   * Sets the title memory budget.
+   * Sets the title memory budget. The first commit past it, and the first past kConsoleTitlePages
+   * under a larger one, are logged.
    *
    * @param megabytes Budget in MiB, 0 for no cap.
    */
@@ -994,6 +998,8 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   std::atomic<u32> title_pages_{0};
   std::unique_ptr<KernelPool> pool_;
   std::atomic<u32> budget_pages_{0};
+  std::atomic<bool> logged_full_{false};         /**< The budget refused a commit. */
+  std::atomic<bool> logged_past_console_{false}; /**< More is in use than a console has. */
   std::mutex allocators_mutex_;
   std::vector<GuestAllocator*> allocators_;      /**< Every live guest allocator, for the plots. */
   std::vector<const WorkspaceHeap*> workspaces_; /**< Every live workspace, for the plots. */

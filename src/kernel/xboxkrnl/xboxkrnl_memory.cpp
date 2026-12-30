@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -549,7 +550,9 @@ u32 MmQueryStatistics_entry(GuestPtrT<X_MM_QUERY_STATISTICS_RESULT> stats_ptr) {
 
   auto* memory = kernel::GetCurrentState().GetAddressSpace();
   const u32 title_pages = stats_ptr->total_physical_pages - stats_ptr->kernel_pages;
-  const u32 budget = memory->GetBudgetPages() ? memory->GetBudgetPages() : title_pages;
+  // A budget above the console's is room the title is not told about, or its sums would not add up.
+  const u32 budget =
+      memory->GetBudgetPages() ? std::min(memory->GetBudgetPages(), title_pages) : title_pages;
   const u32 used = memory->GetBudgetPages() ? memory->GetTitlePages() : used_pages;
   stats_ptr->title.available_pages = budget > used ? budget - used : 0;
   stats_ptr->title.total_virtual_memory_bytes = 0x2FFE0000;

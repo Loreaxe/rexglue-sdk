@@ -371,7 +371,7 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `runtime.heap_size_mb` | `u32` | `256` | locked in game | Size in MiB of the first segment of the heap that the [shims](../runtime/shims.md) allocate from. 4 to 2048. |
-| `runtime.title_memory_mb` | `u32` | `480` | locked in game | Title memory cap in MiB. When 0, there is no cap. 0 to 512. |
+| `runtime.title_memory_mb` | `u32` | `480` | locked in game | Title memory cap in MiB. When 0, there is no cap. A console has 480. 0 to 1024. |
 | `runtime.writable_code_segments` | `bool` | `false` | locked in game | Load code and read only data as writable memory. |
 | `runtime.protect_zero` | `bool` | `true` | locked in game | Any access to the first 64 KiB of guest memory faults, which catches null pointers. |
 | `runtime.protect_on_release` | `bool` | `false` | locked in game | Released memory faults on access. |
