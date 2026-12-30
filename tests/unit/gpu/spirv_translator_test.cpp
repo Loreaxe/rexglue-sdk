@@ -1622,7 +1622,7 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
     CHECK(HasFloatConstant(words, 1.0f / 3.0f) == is_10);
     CHECK((CountGLSLInstructions(words, GLSLstd450FindUMsb) != 0) ==
           (code == FormatCode::k10Float));
-    CHECK(HasFloatConstant(words, 1.0f / 1024.0f) == (code == FormatCode::k16));
+    CHECK(HasFloatConstant(words, 1.0f / 1024.0f) == (code == FormatCode::k16 || is_gamma));
     const u32 components_16 = is_64bpp ? 4 : 2;
     CHECK(CountOpcode(words, spv::Op::OpBitFieldSExtract) -
               CountOpcode(format_32, spv::Op::OpBitFieldSExtract) ==
