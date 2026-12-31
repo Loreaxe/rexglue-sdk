@@ -10,8 +10,6 @@
  */
 #include "ui/overlay/rexnet_overlay_dialog.h"
 
-#include <cstring>
-
 #include <imgui.h>
 
 #include <rex/ui/overlay/rexnet_overlay.h>
@@ -52,7 +50,8 @@ bool RexNetOverlayDialog::Draw(ImGuiIO& /*io*/) {
   // Local display name: seed the box once from the module state, then let
   // the user edit; Save applies live and re-renders the friend code.
   if (!name_seeded_) {
-    std::strncpy(name_buf_, status.display_name.c_str(), sizeof(name_buf_) - 1);
+    // The rest of the buffer is zero already, which ends the text.
+    status.display_name.copy(name_buf_, sizeof(name_buf_) - 1);
     name_seeded_ = true;
   }
   ImGui::TextDisabled("Display name (shown to friends, max 24)");
