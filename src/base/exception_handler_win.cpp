@@ -13,6 +13,7 @@
 
 #if REX_PLATFORM_WIN32
 
+#include "base/host_context_win.h"
 #include "platform_win.h"
 
 #include <algorithm>
@@ -45,25 +46,7 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
   }
 
   HostThreadContext thread_context;
-#if REX_ARCH_AMD64
-  thread_context.rip = ex_info->ContextRecord->Rip;
-  thread_context.eflags = ex_info->ContextRecord->EFlags;
-  std::memcpy(thread_context.int_registers, &ex_info->ContextRecord->Rax,
-              sizeof(thread_context.int_registers));
-  std::memcpy(thread_context.xmm_registers, &ex_info->ContextRecord->Xmm0,
-              sizeof(thread_context.xmm_registers));
-#elif REX_ARCH_ARM64
-  // X[31] is a union with X0 to X28, Fp and Lr, in the order of HostThreadContext::x.
-  static_assert(sizeof(thread_context.x) == sizeof(ex_info->ContextRecord->X));
-  static_assert(sizeof(thread_context.v) == sizeof(ex_info->ContextRecord->V));
-  std::memcpy(thread_context.x, ex_info->ContextRecord->X, sizeof(thread_context.x));
-  thread_context.sp = ex_info->ContextRecord->Sp;
-  thread_context.pc = ex_info->ContextRecord->Pc;
-  thread_context.pstate = ex_info->ContextRecord->Cpsr;
-  thread_context.fpsr = ex_info->ContextRecord->Fpsr;
-  thread_context.fpcr = ex_info->ContextRecord->Fpcr;
-  std::memcpy(thread_context.v, ex_info->ContextRecord->V, sizeof(thread_context.v));
-#endif  // REX_ARCH
+  detail::ReadContext(*ex_info->ContextRecord, thread_context);
 
   Exception ex;
   ex.SetNativeInfo(ex_info);
