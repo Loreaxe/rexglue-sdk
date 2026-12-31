@@ -1120,7 +1120,8 @@ u32 D3D12TextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension di
   }
 }
 
-std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureKey key) {
+std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(
+    TextureKey key, CreationFailure& failure_out) {
   REX_PROFILE_SCOPE("Texture creation");
   D3D12_RESOURCE_DESC desc;
   desc.Format = GetDXGIResourceFormat(key);
@@ -1151,9 +1152,13 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
   ID3D12Device* device = provider.GetDevice();
   D3D12_RESOURCE_STATES resource_state = D3D12_RESOURCE_STATE_COPY_DEST;
   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             provider.GetHeapFlagCreateNotZeroed(), &desc,
-                                             resource_state, nullptr, IID_PPV_ARGS(&resource)))) {
+  const HRESULT result = device->CreateCommittedResource(
+      &gpu::d3d12::objects::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(), &desc,
+      resource_state, nullptr, IID_PPV_ARGS(&resource));
+  if (FAILED(result)) {
+    if (result == E_OUTOFMEMORY) {
+      failure_out = CreationFailure::kOutOfMemory;
+    }
     return nullptr;
   }
   return std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);

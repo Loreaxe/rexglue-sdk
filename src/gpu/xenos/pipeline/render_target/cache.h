@@ -29,7 +29,9 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/failed_creations.h"
 #include "gpu/xenos/pipeline/render_target/direct_resolve.h"
+#include "gpu/xenos/repeated_failure.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/types.h>
@@ -466,7 +468,23 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   u32 GetRenderTargetHeight(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
 
-  virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) = 0;
+  /**
+   * @param failure_out Set to CreationFailure::kOutOfMemory when null is returned for lack of
+   *     memory, which lets the creation be tried again later. It is kOther before the call.
+   */
+  virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
+                                                           CreationFailure& failure_out) = 0;
+
+  /**
+   * Frees host memory other caches hold and do not need, without waiting for the host GPU.
+   *
+   * @return True when any was freed.
+   */
+  virtual bool FreeUnusedHostMemory() { return false; }
+  /** Grows whenever another cache frees host memory. */
+  virtual u64 GetHostMemoryFreedCount() const { return 0; }
+  /** The time that spaces the tries to create a render target. */
+  virtual u64 GetHostTimeMillis() const;
 
   /** The current frame; 0 means not tracked, which turns reuse off. */
   virtual u64 GetRenderTargetUseFrame() const { return 0; }
@@ -750,9 +768,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
   }
 
-  /** May hold null after a failed creation, to prevent attempting to create it twice. */
+  /** Never holds null, a failed creation goes to failed_render_targets_. */
   std::unordered_map<RenderTargetKey, std::unique_ptr<RenderTarget>, RenderTargetKey::Hasher>
       render_targets_;
+  FailedCreations<RenderTargetKey, RenderTargetKey::Hasher> failed_render_targets_;
+  /** By RenderTargetKey::key. */
+  RepeatedFailure<u32> creation_failure_;
   /** Sum of the host memory usage of render_targets_. */
   u64 render_targets_host_memory_usage_ = 0;
   /** EDRAM owner keys gathered by ReuseRenderTarget, kept to reuse the allocation. */

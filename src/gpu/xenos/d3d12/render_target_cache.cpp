@@ -1480,7 +1480,7 @@ DXGI_FORMAT D3D12RenderTargetCache::GetDepthSRVStencilDXGIFormat(
 }
 
 std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateRenderTarget(
-    RenderTargetKey key) {
+    RenderTargetKey key, CreationFailure& failure_out) {
   REX_PROFILE_SCOPE("Render target creation");
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
 
@@ -1530,9 +1530,13 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   // Created zeroed for determinism with compression and float24 / float32 depth mirroring.
   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             D3D12_HEAP_FLAG_NONE, &resource_desc, resource_state,
-                                             &optimized_clear_value, IID_PPV_ARGS(&resource)))) {
+  const HRESULT result = device->CreateCommittedResource(
+      &gpu::d3d12::objects::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE, &resource_desc,
+      resource_state, &optimized_clear_value, IID_PPV_ARGS(&resource));
+  if (FAILED(result)) {
+    if (result == E_OUTOFMEMORY) {
+      failure_out = CreationFailure::kOutOfMemory;
+    }
     return nullptr;
   }
   {
@@ -1547,6 +1551,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_srv =
       descriptor_pool_srv_->AllocateDescriptor();
   if (!descriptor_draw.IsValid() || !descriptor_srv.IsValid()) {
+    failure_out = CreationFailure::kOutOfMemory;
     return nullptr;
   }
   D3D12_CPU_DESCRIPTOR_HANDLE descriptor_draw_handle = descriptor_draw.GetHandle();
@@ -1566,6 +1571,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   if (key.is_depth) {
     descriptor_srv_stencil = descriptor_pool_srv_->AllocateDescriptor();
     if (!descriptor_srv_stencil.IsValid()) {
+      failure_out = CreationFailure::kOutOfMemory;
       return nullptr;
     }
     D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc;
@@ -1605,6 +1611,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
     if (rtv_desc.Format != load_format) {
       descriptor_load_separate = descriptor_pool.AllocateDescriptor();
       if (!descriptor_load_separate.IsValid()) {
+        failure_out = CreationFailure::kOutOfMemory;
         return nullptr;
       }
       rtv_desc.Format = load_format;
@@ -1625,6 +1632,14 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
 
 u64 D3D12RenderTargetCache::GetRenderTargetUseFrame() const {
   return command_processor_.GetCurrentFrame();
+}
+
+bool D3D12RenderTargetCache::FreeUnusedHostMemory() {
+  return command_processor_.FreeUnusedTextures();
+}
+
+u64 D3D12RenderTargetCache::GetHostMemoryFreedCount() const {
+  return command_processor_.GetTexturesFreedCount();
 }
 
 void D3D12RenderTargetCache::RenderTargetReused(RenderTarget& render_target,

@@ -336,10 +336,50 @@ bool TextureCache::GetConfigDrawResolutionScale(u32 requested_x, u32 requested_y
 
 void TextureCache::ClearCache() {
   DestroyAllTextures();
+  failed_textures_.ForgetOutOfMemory();
+}
+
+u64 TextureCache::GetHostTimeMillis() const {
+  return rex::Clock::QueryHostUptimeMillis();
+}
+
+bool TextureCache::FreeUnusedTextures() {
+  const u64 current_time = GetHostTimeMillis();
+  size_t freed = 0;
+  Texture* next;
+  for (Texture* texture = texture_used_first_; texture; texture = next) {
+    next = texture->GetNextUsed();
+    // In the order of use, so all the ones after are too recent too.
+    if (texture->GetLastUsageSubmissionIndex() > completed_submission_index_ ||
+        texture->GetLastUsageTime() + kUnusedTextureAgeMs > current_time) {
+      break;
+    }
+    if (std::ranges::any_of(texture_bindings_, [texture](const TextureBinding& binding) {
+          return binding.texture == texture || binding.texture_signed == texture;
+        })) {
+      continue;
+    }
+    const auto it = textures_.find(texture->GetKey());
+    REX_ASSERT(it != textures_.end() && it->second.get() == texture);
+    if (it == textures_.end()) {
+      continue;
+    }
+    textures_.erase(it);
+    ++freed;
+  }
+  if (!freed) {
+    return false;
+  }
+  ++textures_freed_count_;
+  REX_PROFILE_PLOT("gpu/texture_cache/textures", textures_.size());
+  REXGPU_DEBUG("Out of host memory, destroyed {} unused textures, {} left", freed,
+               textures_.size());
+  return true;
 }
 
 void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
-  u64 current_time = rex::Clock::QueryHostUptimeMillis();
+  completed_submission_index_ = completed_submission_index;
+  u64 current_time = GetHostTimeMillis();
   // The render to texture limit is included in the soft and hard limits at 1x.
   u32 limit_scaled_resolve_add_mb = settings_.texture_cache_memory_limit_render_to_texture.Get() *
                                     (GetDrawResolutionScaleX() * GetDrawResolutionScaleY() - 1);
@@ -375,6 +415,7 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
     }
   }
   if (destroyed_any) {
+    ++textures_freed_count_;
     REX_PROFILE_PLOT("gpu/texture_cache/textures", textures_.size());
   }
 }
@@ -382,7 +423,7 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
 void TextureCache::BeginSubmission(u64 new_submission_index) {
   REX_ASSERT(new_submission_index > current_submission_index_);
   current_submission_index_ = new_submission_index;
-  current_submission_time_ = rex::Clock::QueryHostUptimeMillis();
+  current_submission_time_ = GetHostTimeMillis();
 }
 
 void TextureCache::BeginFrame() {
@@ -895,6 +936,7 @@ void TextureCache::WatchCallback(void* context, [[maybe_unused]] void* data, u64
 void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
   textures_.clear();
+  ++textures_freed_count_;
   REX_PROFILE_PLOT("gpu/texture_cache/textures", 0);
 }
 
@@ -991,13 +1033,31 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
     return found_texture_it->second.get();
   }
 
+  if (!failed_textures_.MayTry(key, GetHostTimeMillis(), textures_freed_count_)) {
+    return nullptr;
+  }
+
   Texture* texture;
   {
-    std::unique_ptr<Texture> new_texture = CreateTexture(key);
+    CreationFailure failure = CreationFailure::kOther;
+    std::unique_ptr<Texture> new_texture = CreateTexture(key, failure);
+    if (!new_texture && failure == CreationFailure::kOutOfMemory && FreeUnusedTextures()) {
+      failure = CreationFailure::kOther;
+      new_texture = CreateTexture(key, failure);
+    }
     if (!new_texture) {
+      failed_textures_.Failed(key, failure, GetHostTimeMillis(), textures_freed_count_);
       key.LogAction("Failed to create");
+      if (failure == CreationFailure::kOutOfMemory) {
+        creation_failure_.Write(0,
+                                "Failed to create a {}x{}x{} {} texture: out of memory, it is "
+                                "missing until a later try succeeds",
+                                key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
+                                xenos::FormatInfo::Get(key.format)->name);
+      }
       return nullptr;
     }
+    failed_textures_.Created(key);
     REX_ASSERT(new_texture->GetKey() == key);
     texture = textures_.emplace(key, std::move(new_texture)).first->second.get();
   }

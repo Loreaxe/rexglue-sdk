@@ -24,7 +24,9 @@
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/failed_creations.h"
 #include "gpu/xenos/pipeline/texture/host_extent.h"
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
@@ -79,6 +81,20 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
   virtual void BeginSubmission(u64 new_submission_index);
   virtual void BeginFrame();
+
+  /** FreeUnusedTextures keeps textures used this recently, as the next frame may need them. */
+  static constexpr u64 kUnusedTextureAgeMs = 1000;
+  /**
+   * Destroys the textures that no binding holds, that were not used for kUnusedTextureAgeMs and
+   * whose last submission is complete, whatever the memory limits are. For when host memory runs
+   * out. Does not wait for the host GPU and leaves the bindings as they are, so it may be called
+   * within a draw.
+   *
+   * @return True when any was destroyed.
+   */
+  bool FreeUnusedTextures();
+  /** Grows whenever textures are destroyed. */
+  u64 GetTexturesFreedCount() const { return textures_freed_count_; }
 
   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
@@ -236,6 +252,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u64 GetLastUsageSubmissionIndex() const { return last_usage_submission_index_; }
     u64 GetLastUsageTime() const { return last_usage_time_; }
+    /** The texture used next after this one, or null. */
+    Texture* GetNextUsed() const { return used_next_; }
     static constexpr u32 kOutdatedBitBase = UINT32_C(1) << 0;
     static constexpr u32 kOutdatedBitMips = UINT32_C(1) << 1;
     u32 GetOutdatedMask() const { return outdated_mask_.load(std::memory_order_acquire); }
@@ -541,9 +559,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /**
    * Creates a texture with exactly this key, which must not be modified.
    *
+   * @param failure_out Set to CreationFailure::kOutOfMemory when null is returned for lack of
+   *     memory, which lets the creation be tried again later. It is kOther before the call.
    * @return New texture, or null if the key is unsupported or creation fails.
    */
-  virtual std::unique_ptr<Texture> CreateTexture(TextureKey key) = 0;
+  virtual std::unique_ptr<Texture> CreateTexture(TextureKey key, CreationFailure& failure_out) = 0;
+
+  /** The time of texture uses, which also spaces the tries to create a texture. */
+  virtual u64 GetHostTimeMillis() const;
 
   /**
    * Finds or creates the texture for the key. Recreation after a failure should be attempted
@@ -763,10 +786,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   u64 current_submission_index_ = 0;
   u64 current_submission_time_ = 0;
+  u64 completed_submission_index_ = 0;
 
   u64 texture_uid_last_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
+  FailedCreations<TextureKey, TextureKey::Hasher> failed_textures_;
+  RepeatedFailure<> creation_failure_;
+  u64 textures_freed_count_ = 0;
 
   u64 textures_total_host_memory_usage_ = 0;
 

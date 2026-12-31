@@ -121,12 +121,17 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
                                     const VkImageCreateInfo& create_info,
                                     const MemoryPurpose memory_purpose, VkImage& image_out,
                                     VkDeviceMemory& memory_out, u32* const memory_type_out,
-                                    VkDeviceSize* const memory_size_out) {
+                                    VkDeviceSize* const memory_size_out,
+                                    VkResult* const result_out) {
   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
+  VkResult result_unused;
+  VkResult& result = result_out ? *result_out : result_unused;
+
   VkImage image;
-  if (dfn.vkCreateImage(device, &create_info, nullptr, &image) != VK_SUCCESS) {
+  result = dfn.vkCreateImage(device, &create_info, nullptr, &image);
+  if (result != VK_SUCCESS) {
     return false;
   }
 
@@ -135,6 +140,7 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
   u32 memory_type = ChooseMemoryType(vulkan_device->GetMemoryTypes(),
                                      memory_requirements.memoryTypeBits, memory_purpose);
   if (memory_type == UINT32_MAX) {
+    result = VK_ERROR_FEATURE_NOT_PRESENT;
     dfn.vkDestroyImage(device, image, nullptr);
     return false;
   }
@@ -154,12 +160,14 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
     memory_dedicated_allocate_info.buffer = VK_NULL_HANDLE;
   }
   VkDeviceMemory memory;
-  if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory) != VK_SUCCESS) {
+  result = dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory);
+  if (result != VK_SUCCESS) {
     dfn.vkDestroyImage(device, image, nullptr);
     return false;
   }
 
-  if (dfn.vkBindImageMemory(device, image, memory, 0) != VK_SUCCESS) {
+  result = dfn.vkBindImageMemory(device, image, memory, 0);
+  if (result != VK_SUCCESS) {
     dfn.vkDestroyImage(device, image, nullptr);
     dfn.vkFreeMemory(device, memory, nullptr);
     return false;

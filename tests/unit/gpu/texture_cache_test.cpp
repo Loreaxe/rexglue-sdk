@@ -402,6 +402,7 @@ REX_TEST_CASE_METHOD(Fixture,
   rex::xenos::RegisterFile registers;
   SetTextureFetches(registers, 2);
   TestTextureCache cache(registers, settings, shared);
+  cache.time_ms = 1000000;
 
   cache.RequestTextures(0b01);
   REQUIRE(cache.loads == 1);
@@ -411,11 +412,14 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(cache.BoundTexture(1) == nullptr);
   cache.fail_creation = false;
 
-  // Failed creation is retried only once some texture becomes outdated.
+  // Failed creation is retried only once some texture becomes outdated and the pause is over.
   cache.RequestTextures(0b11);
   CHECK(cache.creates == 2);
   CHECK(cache.BoundTexture(1) == nullptr);
 
+  cache.time_ms += 1000;
+  cache.RequestTextures(0b11);
+  CHECK(cache.creates == 2);
   WriteFromCpu(shared, TextureAddress(0), TextureBytes(cache, registers));
   cache.RequestTextures(0b11);
   CHECK(cache.creates == 3);
@@ -1011,4 +1015,113 @@ REX_TEST_CASE_METHOD(
   CHECK(cache.binding_masks[2] == 0b01);
   CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
   CHECK(cache.loads == 2);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A texture that failed for lack of memory is tried again after a pause",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared);
+  cache.time_ms = 1000000;
+  cache.failures_left = 1;
+  // The bindings are looked up anew in each frame.
+  const auto frame = [&] {
+    cache.BeginFrame();
+    cache.RequestTextures(0b1);
+    return cache.BoundTexture(0) != nullptr;
+  };
+
+  for (rex::u32 i = 0; i < 100; ++i) {
+    CHECK_FALSE(frame());
+  }
+  CHECK(cache.creates == 1);
+
+  SECTION("after the pause") {
+    cache.time_ms += 999;
+    CHECK_FALSE(frame());
+    cache.time_ms += 1;
+    CHECK(frame());
+    CHECK(cache.loads == 1);
+  }
+  SECTION("at once after the cache was cleared") {
+    cache.ClearCache();
+    CHECK(frame());
+  }
+  CHECK(frame());
+  CHECK(cache.creates == 2);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A texture that failed for another reason is not tried again",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared);
+  cache.time_ms = 1000000;
+  cache.creation_failure = rex::gpu::CreationFailure::kOther;
+  cache.failures_left = 1;
+  cache.RequestTextures(0b1);
+  cache.time_ms += 1000000;
+  cache.ClearCache();
+  cache.BeginFrame();
+  cache.RequestTextures(0b1);
+  CHECK(cache.creates == 1);
+  CHECK(cache.BoundTexture(0) == nullptr);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A texture that lacks memory takes the place of unused ones",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 3);
+  TestTextureCache cache(registers, settings, shared);
+  cache.time_ms = 1000000;
+  cache.BeginSubmission(1);
+  cache.RequestTextures(0b011);
+  REQUIRE(cache.creates == 2);
+  // Texture 1 is no longer bound, texture 0 stays bound without a use.
+  cache.BeginFrame();
+  cache.RequestTextures(0b001);
+  const auto* bound = cache.BoundTexture(0);
+  cache.BeginSubmission(2);
+  cache.failures_left = 1;
+
+  SECTION("still in use by the host GPU") {
+    cache.time_ms += 1000;
+    cache.RequestTextures(0b100);
+    CHECK(cache.creates == 3);
+    CHECK(cache.BoundTexture(2) == nullptr);
+    CHECK(cache.GetTexturesFreedCount() == 0);
+  }
+  SECTION("used a moment ago") {
+    cache.CompletedSubmissionUpdated(1);
+    cache.time_ms += 999;
+    cache.RequestTextures(0b100);
+    CHECK(cache.creates == 3);
+    CHECK(cache.BoundTexture(2) == nullptr);
+    CHECK(cache.GetTexturesFreedCount() == 0);
+  }
+  SECTION("unused") {
+    cache.CompletedSubmissionUpdated(1);
+    cache.time_ms += 1000;
+    cache.RequestTextures(0b100);
+    CHECK(cache.creates == 4);
+    CHECK(cache.BoundTexture(2) != nullptr);
+    CHECK(cache.GetTexturesFreedCount() == 1);
+    // The bound one is kept, the other one is created anew.
+    cache.BeginFrame();
+    cache.RequestTextures(0b001);
+    CHECK(cache.BoundTexture(0) == bound);
+    CHECK(cache.creates == 4);
+    cache.RequestTextures(0b010);
+    CHECK(cache.creates == 5);
+  }
 }

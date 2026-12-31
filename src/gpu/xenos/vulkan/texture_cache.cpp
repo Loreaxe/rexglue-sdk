@@ -754,7 +754,8 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
   }
 }
 
-std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(TextureKey key) {
+std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(
+    TextureKey key, CreationFailure& failure_out) {
   REX_PROFILE_SCOPE("Texture creation");
   const HostFormatPair& host_format = GetHostFormatPair(key);
   std::array<VkFormat, 2> formats = texture_host_formats::GetImageFormats(
@@ -812,8 +813,12 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
 
   VkImage image;
   VmaAllocation allocation;
-  if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
-                     &allocation, nullptr)) {
+  const VkResult result = vmaCreateImage(vma_allocator_, &image_create_info,
+                                         &allocation_create_info, &image, &allocation, nullptr);
+  if (result != VK_SUCCESS) {
+    if (gpu::vulkan::objects::IsOutOfMemory(result)) {
+      failure_out = CreationFailure::kOutOfMemory;
+    }
     return nullptr;
   }
 

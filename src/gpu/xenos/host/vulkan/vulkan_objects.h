@@ -186,11 +186,25 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* vulkan_device, VkDevice
                                      u32* memory_type_out = nullptr,
                                      VkDeviceSize* memory_size_out = nullptr);
 
+/**
+ * Creates an image backed by a dedicated allocation.
+ *
+ * @param result_out Receives the result of the call that failed, or VK_SUCCESS, if not null.
+ *     VK_ERROR_FEATURE_NOT_PRESENT when no memory type fits.
+ * @return True on success.
+ */
 bool CreateDedicatedAllocationImage(const VulkanDevice* vulkan_device,
                                     const VkImageCreateInfo& create_info,
                                     MemoryPurpose memory_purpose, VkImage& image_out,
                                     VkDeviceMemory& memory_out, u32* memory_type_out = nullptr,
-                                    VkDeviceSize* memory_size_out = nullptr);
+                                    VkDeviceSize* memory_size_out = nullptr,
+                                    VkResult* result_out = nullptr);
+
+/** Whether a creation that failed with the result may succeed once memory is freed. */
+constexpr bool IsOutOfMemory(VkResult result) {
+  return result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY ||
+         result == VK_ERROR_TOO_MANY_OBJECTS;
+}
 
 /**
  * @param vulkan_device The device to create on.

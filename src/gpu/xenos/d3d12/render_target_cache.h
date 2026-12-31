@@ -119,7 +119,10 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   u32 GetMaxRenderTargetWidth() const override { return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
   u32 GetMaxRenderTargetHeight() const override { return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
 
-  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override;
+  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
+                                                   CreationFailure& failure_out) override;
+  bool FreeUnusedHostMemory() override;
+  u64 GetHostMemoryFreedCount() const override;
   u64 GetRenderTargetUseFrame() const override;
   void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 

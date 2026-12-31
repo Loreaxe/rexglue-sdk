@@ -3097,6 +3097,14 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   texture_cache_->CompletedSubmissionUpdated(submission_completed_);
 }
 
+bool D3D12CommandProcessor::FreeUnusedTextures() {
+  return texture_cache_ && texture_cache_->FreeUnusedTextures();
+}
+
+u64 D3D12CommandProcessor::GetTexturesFreedCount() const {
+  return texture_cache_ ? texture_cache_->GetTexturesFreedCount() : 0;
+}
+
 void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason) {
   const char* reason_str = "Unknown";
   switch (reason) {

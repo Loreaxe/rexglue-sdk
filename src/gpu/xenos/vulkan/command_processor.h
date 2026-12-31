@@ -165,6 +165,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   }
   u64 GetCompletedSubmission() const { return submission_completed_; }
 
+  /** TextureCache::FreeUnusedTextures. */
+  bool FreeUnusedTextures();
+  /** TextureCache::GetTexturesFreedCount. */
+  u64 GetTexturesFreedCount() const;
+
   /**
    * Queues sparse binds. A submission sends them in 1 vkQueueBindSparse without waiting for a
    * semaphore, so binds between the completed and current submission and within 1 submission

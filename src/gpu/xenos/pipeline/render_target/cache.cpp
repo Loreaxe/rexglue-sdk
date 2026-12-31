@@ -18,6 +18,7 @@
 #include <utility>
 
 #include <rex/assert.h>
+#include <rex/chrono.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
@@ -372,6 +373,7 @@ void RenderTargetCache::InitializeCommon() {
 void RenderTargetCache::DestroyAllRenderTargets() noexcept {
   ownership_ranges_.clear();
   render_targets_.clear();
+  failed_render_targets_.Clear();
   render_targets_host_memory_usage_ = 0;
   REX_PERF_SET("render_targets_live", 0);
   REX_PERF_SET("render_target_memory_bytes", 0);
@@ -389,10 +391,6 @@ void RenderTargetCache::ClearCache() {
       decltype(render_targets_)::iterator it_next;
       for (auto it = render_targets_.begin(); it != render_targets_.end(); it = it_next) {
         it_next = std::next(it);
-        if (!it->second) {
-          render_targets_.erase(it);
-          continue;
-        }
         if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
           render_targets_host_memory_usage_ -= it->second->GetHostMemoryUsage();
           render_targets_.erase(it);
@@ -403,6 +401,11 @@ void RenderTargetCache::ClearCache() {
                    static_cast<i64>(render_targets_host_memory_usage_));
     }
   }
+  failed_render_targets_.ForgetOutOfMemory();
+}
+
+u64 RenderTargetCache::GetHostTimeMillis() const {
+  return rex::Clock::QueryHostUptimeMillis();
 }
 
 void RenderTargetCache::BeginFrame() {
@@ -1125,8 +1128,18 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
     render_target = it_rt->second.get();
   } else if (RenderTarget* reused = ReuseRenderTarget(key)) {
     render_target = reused;
+    failed_render_targets_.Created(key);
   } else {
-    std::unique_ptr<RenderTarget> created = CreateRenderTarget(key);
+    // Every draw to a target that failed comes here.
+    if (!failed_render_targets_.MayTry(key, GetHostTimeMillis(), GetHostMemoryFreedCount())) {
+      return nullptr;
+    }
+    CreationFailure failure = CreationFailure::kOther;
+    std::unique_ptr<RenderTarget> created = CreateRenderTarget(key, failure);
+    if (!created && failure == CreationFailure::kOutOfMemory && FreeUnusedHostMemory()) {
+      failure = CreationFailure::kOther;
+      created = CreateRenderTarget(key, failure);
+    }
     render_target = created.get();
     u32 width = key.GetWidth();
     u32 height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
@@ -1141,13 +1154,20 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
       render_targets_host_memory_usage_ += render_target->GetHostMemoryUsage();
       REX_PERF_SET("render_target_memory_bytes",
                    static_cast<i64>(render_targets_host_memory_usage_));
+      failed_render_targets_.Created(key);
     } else {
-      REXGPU_ERROR(
+      failed_render_targets_.Failed(key, failure, GetHostTimeMillis(), GetHostMemoryFreedCount());
+      creation_failure_.Write(
+          key.key,
           "Failed to create a {}x{} {}xMSAA {} render target with guest format "
-          "{} at EDRAM base {}",
+          "{} at EDRAM base {}{}",
           width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
           key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
-          static_cast<u32>(key.base_tiles));
+          static_cast<u32>(key.base_tiles),
+          failure == CreationFailure::kOutOfMemory
+              ? ": out of memory, draws to it are left out until a later try succeeds"
+              : "");
+      return nullptr;
     }
     render_targets_.emplace(key, std::move(created));
     REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));

@@ -35,6 +35,7 @@ namespace {
 
 using rex::u32;
 using rex::u64;
+using rex::gpu::CreationFailure;
 using rex::xenos::ColorRenderTargetFormat;
 using rex::xenos::RegisterFile;
 namespace reg = rex::xenos::reg;
@@ -96,6 +97,16 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
 
   u32 created = 0;
   u32 live = 0;
+  /** Calls of CreateRenderTarget, failed ones included. */
+  u32 tries = 0;
+  /** Creations that fail before the next one succeeds. */
+  u32 failures_left = 0;
+  CreationFailure failure = CreationFailure::kOutOfMemory;
+  u64 time_ms = 1000000;
+  /** Calls of FreeUnusedHostMemory, which frees something as long as freeable is not 0. */
+  u32 free_calls = 0;
+  u32 freeable = 0;
+  u64 freed_count = 0;
   /** Makes depth ownership track a host depth source. */
   bool host_depth_differs = false;
   /** Makes the driver transfer stencil by bit draws, which lets it be deferred. */
@@ -110,7 +121,14 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   bool IsGammaFormatHostStorageSeparate() const override { return false; }
   u32 GetMaxRenderTargetWidth() const override { return 16384; }
   u32 GetMaxRenderTargetHeight() const override { return 16384; }
-  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override {
+  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
+                                                   CreationFailure& failure_out) override {
+    ++tries;
+    if (failures_left) {
+      --failures_left;
+      failure_out = failure;
+      return nullptr;
+    }
     auto render_target = std::make_unique<TestRenderTarget>(key, live);
     render_target->SetHostMemoryUsage(kRenderTargetBytes);
     ++created;
@@ -120,6 +138,17 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
     return host_depth_differs;
   }
   bool IsStencilTransferredByBitDraws() const override { return stencil_bit_draws; }
+  u64 GetHostTimeMillis() const override { return time_ms; }
+  u64 GetHostMemoryFreedCount() const override { return freed_count; }
+  bool FreeUnusedHostMemory() override {
+    ++free_calls;
+    if (!freeable) {
+      return false;
+    }
+    --freeable;
+    ++freed_count;
+    return true;
+  }
   u64 GetRenderTargetUseFrame() const override {
     return track_frames ? frame : RenderTargetCache::GetRenderTargetUseFrame();
   }
@@ -1153,4 +1182,104 @@ REX_TEST_CASE("the interlock path is refused only where the app does not allow i
   CHECK(RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kHostRenderTargets, settings));
   CHECK_FALSE(
       RenderTargetCache::IsPathAllowed(RenderTargetCache::Path::kPixelShaderInterlock, settings));
+}
+
+REX_TEST_CASE("A render target that failed for lack of memory is tried again after a pause",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  cache.failures_left = 2;
+
+  // Not once per draw.
+  for (u32 i = 0; i < 100; ++i) {
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+  }
+  CHECK(cache.tries == 1);
+  cache.time_ms += 999;
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 1);
+
+  // Fails again, and the pause starts anew.
+  cache.time_ms += 1;
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 2);
+
+  cache.time_ms += 1000;
+  CHECK(fixture.Draw(720, 0xF));
+  CHECK(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 3);
+  CHECK(cache.live == 1);
+  CHECK(cache.GetRenderTargetsHostMemoryUsage() == kRenderTargetBytes);
+}
+
+REX_TEST_CASE(
+    "A render target that failed for lack of memory is tried at once after memory is freed",
+    "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  cache.failures_left = 3;
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 1);
+
+  SECTION("by another cache") {
+    ++cache.freed_count;
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK(cache.tries == 2);
+  }
+  SECTION("by ClearCache") {
+    cache.ClearCache();
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK(cache.tries == 2);
+  }
+}
+
+REX_TEST_CASE("A render target that lacks memory is tried once more after unused memory is freed",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  cache.freeable = 1;
+
+  SECTION("enough") {
+    cache.failures_left = 1;
+    CHECK(fixture.Draw(720, 0xF));
+    CHECK(cache.tries == 2);
+    CHECK(cache.free_calls == 1);
+  }
+  SECTION("not enough") {
+    cache.failures_left = 2;
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK(cache.tries == 2);
+    // The memory it freed itself is no reason for another try.
+    CHECK_FALSE(fixture.Draw(720, 0xF));
+    CHECK(cache.tries == 2);
+    CHECK(cache.free_calls == 1);
+  }
+}
+
+REX_TEST_CASE("A render target that failed for another reason is not tried again",
+              "[gpu][render_target]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  cache.failure = CreationFailure::kOther;
+  cache.failures_left = 1;
+  cache.freeable = 1;
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK(cache.free_calls == 0);
+  cache.time_ms += 1000000;
+  ++cache.freed_count;
+  cache.ClearCache();
+  CHECK_FALSE(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 1);
+
+  // Another one is not held up by it.
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK(fixture.Draw(720, 0xF));
+  CHECK(cache.tries == 2);
 }

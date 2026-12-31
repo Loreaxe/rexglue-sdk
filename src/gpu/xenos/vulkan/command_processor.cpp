@@ -5168,6 +5168,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   return true;
 }
 
+bool VulkanCommandProcessor::FreeUnusedTextures() {
+  return texture_cache_ && texture_cache_->FreeUnusedTextures();
+}
+
+u64 VulkanCommandProcessor::GetTexturesFreedCount() const {
+  return texture_cache_ ? texture_cache_->GetTexturesFreedCount() : 0;
+}
+
 void VulkanCommandProcessor::ClearTransientDescriptorPools() {
   texture_transient_descriptor_sets_free_.clear();
   texture_transient_descriptor_sets_used_.clear();

@@ -212,6 +212,12 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
+  /** Why it fails. */
+  rex::gpu::CreationFailure creation_failure = rex::gpu::CreationFailure::kOutOfMemory;
+  /** Creations that fail before the next one succeeds, with fail_creation false. */
+  rex::u32 failures_left = 0;
+  /** The host time, 0 for the real one. */
+  rex::u64 time_ms = 0;
   /** True gives every format a separate signed texture, as formats with their own host data have.
    */
   bool signed_separate = false;
@@ -260,12 +266,18 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 GetMaxHostTextureDepthOrArraySize(rex::xenos::DataDimension) const override {
     return rex::xenos::kTexture3DMaxDepth;
   }
-  std::unique_ptr<Texture> CreateTexture(TextureKey key) override {
+  std::unique_ptr<Texture> CreateTexture(TextureKey key,
+                                         rex::gpu::CreationFailure& failure_out) override {
     ++creates;
-    if (fail_creation) {
+    if (fail_creation || failures_left) {
+      failures_left -= failures_left != 0;
+      failure_out = creation_failure;
       return nullptr;
     }
     return std::make_unique<TestTexture>(*this, key);
+  }
+  rex::u64 GetHostTimeMillis() const override {
+    return time_ms ? time_ms : TextureCache::GetHostTimeMillis();
   }
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                              bool load_mips) override {

@@ -1761,7 +1761,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 }
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
-    RenderTargetKey key) {
+    RenderTargetKey key, CreationFailure& failure_out) {
   REX_PROFILE_SCOPE("Render target creation");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -1813,9 +1813,19 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   VkImage image;
   VkDeviceMemory memory;
   VkDeviceSize memory_size = 0;
+  VkResult result;
+  const auto set_failure = [&failure_out](VkResult failed_result) {
+    failure_out = gpu::vulkan::objects::IsOutOfMemory(failed_result) ? CreationFailure::kOutOfMemory
+                                                                     : CreationFailure::kOther;
+  };
   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
           vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
-          image, memory, nullptr, &memory_size)) {
+          image, memory, nullptr, &memory_size, &result)) {
+    set_failure(result);
+    if (failure_out == CreationFailure::kOutOfMemory) {
+      // Tried again, and written by the common code.
+      return nullptr;
+    }
     REXGPU_FAIL(nullptr,
                 "VulkanRenderTarget: Failed to create a {}x{} {}xMSAA {} render target "
                 "image",
@@ -1837,7 +1847,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   view_create_info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange(
       key.is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
   VkImageView view_depth_color;
-  if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_depth_color) != VK_SUCCESS) {
+  result = dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_depth_color);
+  if (result != VK_SUCCESS) {
+    set_failure(result);
     REXGPU_ERROR(
         "VulkanRenderTarget: Failed to create a {} view for a {}x{} {}xMSAA {} "
         "render target",
@@ -1855,8 +1867,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   if (key.is_depth) {
     view_create_info.subresourceRange.aspectMask =
         VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-    if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_depth_stencil) !=
-        VK_SUCCESS) {
+    result = dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_depth_stencil);
+    if (result != VK_SUCCESS) {
+      set_failure(result);
       REXGPU_ERROR(
           "VulkanRenderTarget: Failed to create a depth/stencil view for a "
           "{}x{} {}xMSAA {} render target",
@@ -1869,7 +1882,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       return nullptr;
     }
     view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
-    if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_stencil) != VK_SUCCESS) {
+    result = dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_stencil);
+    if (result != VK_SUCCESS) {
+      set_failure(result);
       REXGPU_ERROR(
           "VulkanRenderTarget: Failed to create a stencil view for a {}x{} "
           "{}xMSAA render target",
@@ -1885,7 +1900,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   } else {
     if (is_srgb_view_needed) {
       view_create_info.format = VK_FORMAT_R8G8B8A8_SRGB;
-      if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_srgb) != VK_SUCCESS) {
+      result = dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_srgb);
+      if (result != VK_SUCCESS) {
+        set_failure(result);
         REXGPU_ERROR(
             "VulkanRenderTarget: Failed to create an sRGB view for a {}x{} "
             "{}xMSAA render target",
@@ -1900,8 +1917,10 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
     }
     if (transfer_format != image_create_info.format) {
       view_create_info.format = transfer_format;
-      if (dfn.vkCreateImageView(device, &view_create_info, nullptr,
-                                &view_color_transfer_separate) != VK_SUCCESS) {
+      result =
+          dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_color_transfer_separate);
+      if (result != VK_SUCCESS) {
+        set_failure(result);
         REXGPU_ERROR(
             "VulkanRenderTarget: Failed to create a transfer view for a {}x{} "
             "{}xMSAA {} render target",
@@ -1922,6 +1941,8 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       key.is_depth ? *descriptor_set_pool_sampled_image_x2_ : *descriptor_set_pool_sampled_image_;
   size_t descriptor_set_index_transfer_source = descriptor_set_pool.Allocate();
   if (descriptor_set_index_transfer_source == SIZE_MAX) {
+    // Creating a pool or a set fails only for lack of memory.
+    failure_out = CreationFailure::kOutOfMemory;
     REXGPU_ERROR(
         "VulkanRenderTargetCache: Failed to allocate sampled image descriptors "
         "for a {} render target",
@@ -1983,6 +2004,14 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
 
 u64 VulkanRenderTargetCache::GetRenderTargetUseFrame() const {
   return command_processor_.GetCurrentFrame();
+}
+
+bool VulkanRenderTargetCache::FreeUnusedHostMemory() {
+  return command_processor_.FreeUnusedTextures();
+}
+
+u64 VulkanRenderTargetCache::GetHostMemoryFreedCount() const {
+  return command_processor_.GetTexturesFreedCount();
 }
 
 void VulkanRenderTargetCache::RenderTargetReused([[maybe_unused]] RenderTarget& render_target,

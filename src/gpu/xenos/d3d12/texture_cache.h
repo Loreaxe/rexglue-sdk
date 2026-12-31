@@ -225,7 +225,7 @@ class D3D12TextureCache final : public TextureCache {
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
   u32 GetMaxHostTextureDepthOrArraySize(xenos::DataDimension dimension) const override;
 
-  std::unique_ptr<Texture> CreateTexture(TextureKey key) override;
+  std::unique_ptr<Texture> CreateTexture(TextureKey key, CreationFailure& failure_out) override;
 
   /** Binds pipelines, allocates descriptors and copies the texture data. */
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,

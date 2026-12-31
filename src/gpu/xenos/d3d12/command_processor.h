@@ -82,6 +82,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   u64 GetCurrentSubmission() const { return submission_current_; }
   u64 GetCompletedSubmission() const { return submission_completed_; }
 
+  /** TextureCache::FreeUnusedTextures. */
+  bool FreeUnusedTextures();
+  /** TextureCache::GetTexturesFreedCount. */
+  u64 GetTexturesFreedCount() const;
+
   /**
    * Tracks queue operations done outside submissions, such as UpdateTileMappings, so
    * CheckSubmissionFence(submission_current_) awaits them.
