@@ -273,8 +273,14 @@ bool D3D12SharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
   const D3D12_HEAP_DESC heap_desc = objects::BuildDefaultHeapDesc(
       length_bytes, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | provider.GetHeapFlagCreateNotZeroed());
   ID3D12Heap* heap;
-  if (FAILED(device->CreateHeap(&heap_desc, IID_PPV_ARGS(&heap)))) {
-    REXGPU_FAIL(false, "Failed to create a shared memory tile heap");
+  const HRESULT result = device->CreateHeap(&heap_desc, IID_PPV_ARGS(&heap));
+  if (FAILED(result)) {
+    sparse_allocation_failure_.Write(
+        static_cast<i32>(result),
+        "Shared memory failed to create a tile heap of {} MB (HRESULT 0x{:08X}), draws that need "
+        "it are left out",
+        length_bytes >> 20, static_cast<u32>(result));
+    return false;
   }
   buffer_tiled_heaps_.push_back(heap);
 
