@@ -96,7 +96,8 @@ set(REXGLUE_RUNTIME_FILE_TARGETS ${REXGLUE_MODULE_TARGETS})
 set(REXGLUE_IMPORTED_MODULES "")
 set(REXGLUE_MODULES_CONTENT "")
 string(ASCII 10 _nl)
-# Windows keeps DLLs in bin. Linux and macOS keep shared libraries in lib.
+# Windows keeps DLLs in bin and their import libraries in lib. A project that links a module needs
+# both. Linux and macOS keep shared libraries in lib.
 if (WIN32)
   set(_module_dir ${CMAKE_INSTALL_BINDIR})
 else ()
@@ -109,7 +110,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
   list(APPEND REXGLUE_IMPORTED_MODULES ${_imported})
 
   if (WIN32)
-    install(FILES $<TARGET_FILE:${_module}> DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(
+      TARGETS ${_module}
+      RUNTIME DESTINATION ${_module_dir}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
     install(
       FILES $<TARGET_PDB_FILE:${_module}>
       DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -130,7 +135,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
   string(APPEND REXGLUE_MODULES_CONTENT "${_config_upper})${_nl}")
   string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_LOCATION_${_config_upper} ")
   string(APPEND REXGLUE_MODULES_CONTENT "\"${_location}\")${_nl}")
-  if (NOT WIN32 AND NOT APPLE)
+  if (WIN32)
+    set(_implib "\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_LINKER_FILE_NAME:${_module}>")
+    string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_IMPLIB_${_config_upper} ")
+    string(APPEND REXGLUE_MODULES_CONTENT "\"${_implib}\")${_nl}")
+  elseif (NOT APPLE)
     string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_SONAME_${_config_upper} ")
     string(APPEND REXGLUE_MODULES_CONTENT "\"${_soname}\")${_nl}")
   endif ()
