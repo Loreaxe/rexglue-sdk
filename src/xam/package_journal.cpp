@@ -24,6 +24,7 @@
 #include <rex/platform.h>
 #if REX_PLATFORM_WIN32
 #include <io.h>
+#include <share.h>
 #else
 #include <unistd.h>
 #endif
@@ -45,7 +46,7 @@ constexpr const char* kLeftOpen = "the last session ended part-way through writi
 FILE* OpenStream(const std::filesystem::path& path, const char* mode) {
 #if REX_PLATFORM_WIN32
   const std::wstring wide(mode, mode + std::char_traits<char>::length(mode));
-  return _wfopen(path.c_str(), wide.c_str());
+  return _wfsopen(path.c_str(), wide.c_str(), _SH_DENYNO);
 #else
   return fopen(path.c_str(), mode);
 #endif
@@ -79,9 +80,9 @@ bool FlushLostData() {
 // accepted before; a file that cannot be opened for this has none of ours waiting, unless `ours`.
 bool SyncPath(const std::filesystem::path& path, bool ours = false) {
 #if REX_PLATFORM_WIN32
-  const int file =
-      _wopen(path.c_str(), _O_RDWR | _O_BINARY);  // a folder does not open: nothing to do
-  if (file < 0) {
+  int file = -1;
+  // A folder does not open: nothing to do.
+  if (_wsopen_s(&file, path.c_str(), _O_RDWR | _O_BINARY, _SH_DENYNO, 0) != 0) {
     return !ours;
   }
   const bool synced = _commit(file) == 0 || !FlushLostData();
