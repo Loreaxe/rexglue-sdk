@@ -20,7 +20,9 @@
 #include <span>
 #include <thread>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/logging/log_category.h>
@@ -41,6 +43,7 @@
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -471,6 +474,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   xenos::reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};
   xenos::reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
   u32 gamma_ramp_rw_component_ = 0;
+
+  /** Draws the driver refused, by the packet's name, a string literal, and the EDRAM mode. */
+  RepeatedFailure<std::pair<std::string_view, u32>> driver_draw_failure_;
 };
 
 }  // namespace rex::gpu

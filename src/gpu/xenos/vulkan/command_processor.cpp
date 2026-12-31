@@ -3129,8 +3129,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   const xenos::RegisterFile& regs = *register_file_;
   auto draw_fail = [&](const char* stage) {
     auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-    REXGPU_FAIL(
-        false,
+    draw_failure_.Write(
+        stage,
         "Vulkan IssueDraw failed at {} "
         "(prim_type={}, index_count={}, source_select={}, major_mode={}, explicit_major={}, "
         "path_select={}, tess_mode={}, edram_mode={})",
@@ -3140,6 +3140,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         static_cast<u32>(regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select),
         static_cast<u32>(regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode),
         static_cast<u32>(regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode));
+    return false;
   };
 
   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
@@ -3540,9 +3541,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
   }
   if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
-    REXGPU_FAIL(false,
-                "Failed to request the vertex buffers and memexport streams of a draw in the "
-                "shared memory");
+    draw_failure_.Write("vertex_buffers",
+                        "Failed to request the vertex buffers and memexport streams of a draw in "
+                        "the shared memory");
+    return false;
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];

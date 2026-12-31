@@ -1180,7 +1180,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                                                            resolve_info.copy_dest_extent_length);
         }
         if (!copy_dest_committed) {
-          REXGPU_ERROR(
+          resolve_destination_failure_.Write(
+              0,
               "VulkanRenderTargetCache: Failed to obtain the resolve destination "
               "memory region");
         } else {
@@ -5116,7 +5117,8 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
 
   if (!shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
                                   resolve_info.copy_dest_extent_length)) {
-    REXGPU_ERROR(
+    resolve_destination_failure_.Write(
+        1,
         "VulkanRenderTargetCache: Failed to obtain the direct resolve destination memory region");
     return false;
   }

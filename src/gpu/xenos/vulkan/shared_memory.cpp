@@ -238,8 +238,14 @@ bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations
                                         << GetHostGPUMemorySparseGranularityLog2();
   memory_allocate_info.memoryTypeIndex = buffer_memory_type_;
   VkDeviceMemory memory;
-  if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory) != VK_SUCCESS) {
-    REXGPU_FAIL(false, "Shared memory failed to allocate sparse buffer memory");
+  if (const VkResult result = dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory);
+      result != VK_SUCCESS) {
+    sparse_allocation_failure_.Write(
+        static_cast<i32>(result),
+        "Shared memory failed to allocate {} MB of sparse buffer memory (VkResult {}), draws that "
+        "need it are left out",
+        memory_allocate_info.allocationSize >> 20, static_cast<i32>(result));
+    return false;
   }
   buffer_memory_.push_back(memory);
 
@@ -290,7 +296,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
           static_cast<size_t>(1) << GetPageSizeLog2(), upload_buffer, upload_buffer_offset,
           upload_buffer_size);
       if (upload_buffer_mapping == nullptr) {
-        REXGPU_ERROR("Shared memory: Failed to get a Vulkan upload buffer");
+        upload_buffer_failure_.Write(0, "Shared memory: Failed to get a Vulkan upload buffer");
         successful = false;
         break;
       }

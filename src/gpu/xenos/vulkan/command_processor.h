@@ -30,6 +30,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -864,6 +865,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<draw_state::MemExportRange> memexport_ranges_;
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */
   std::vector<std::pair<u32, u32>> draw_request_ranges_;
+
+  /** Failed draws by the stage that failed, a string literal. */
+  RepeatedFailure<std::string_view> draw_failure_;
 };
 
 }  // namespace rex::gpu::vulkan

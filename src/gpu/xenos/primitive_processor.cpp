@@ -961,10 +961,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
   if (cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA ||
       cacheable.index_buffer_type == ProcessedIndexBufferType::kHostBuiltinForDMA) {
     if (!shared_memory_.RequestRange(guest_index_base, guest_index_buffer_needed_bytes)) {
-      REXGPU_FAIL(false,
-                  "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
-                  "bytes needed, in the shared memory",
-                  guest_index_base, guest_index_buffer_needed_bytes);
+      index_buffer_failure_.Write(
+          0,
+          "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
+          "bytes needed, in the shared memory",
+          guest_index_base, guest_index_buffer_needed_bytes);
+      return false;
     }
   }
 

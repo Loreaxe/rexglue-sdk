@@ -66,6 +66,8 @@ class VulkanSharedMemory : public SharedMemory {
 
   std::unique_ptr<gpu::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
   std::vector<VkBufferCopy> upload_regions_;
+  /** Asked for again with every draw whose pages were not uploaded. */
+  RepeatedFailure<> upload_buffer_failure_;
 };
 
 }  // namespace rex::gpu::vulkan

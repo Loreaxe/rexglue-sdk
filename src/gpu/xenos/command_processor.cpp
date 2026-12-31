@@ -1472,7 +1472,8 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
         auto vgt_output_path_cntl = register_file_->Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>();
         auto vgt_hos_cntl = register_file_->Get<xenos::reg::VGT_HOS_CNTL>();
         auto rb_modecontrol = register_file_->Get<xenos::reg::RB_MODECONTROL>();
-        REXGPU_ERROR(
+        driver_draw_failure_.Write(
+            {opcode_name, static_cast<u32>(rb_modecontrol.edram_mode)},
             "{}({}, {}, {}) failed in the driver "
             "(major_mode={}, explicit_major={}, path_select={}, tess_mode={}, edram_mode={})",
             opcode_name, static_cast<u32>(vgt_draw_initiator.num_indices),

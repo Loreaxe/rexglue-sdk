@@ -742,6 +742,13 @@ bool SharedMemory::AllocateHostGPUMemory(u32 start, u32 length) {
                      (host_gpu_memory_sparse_used_bytes_ + ((1 << 20) - 1)) >> 20);
     allocation_first = static_cast<u32>(allocation_range.first + allocation_range.second);
   }
+  if (sparse_allocation_failure_.IsFailing()) {
+    if (const auto recovery =
+            sparse_allocation_failure_.TakeRecovery(RepeatedFailure<>::Clock::now())) {
+      REXGPU_INFO("Shared memory gets its video memory again, after {} failures in {} s",
+                  recovery->count, recovery->period.count());
+    }
+  }
   return true;
 }
 

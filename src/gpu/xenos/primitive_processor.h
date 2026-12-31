@@ -38,6 +38,7 @@
 #include <rex/platform.h>
 
 #include "gpu/xenos/index_conversion.h"
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -838,6 +839,9 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       cache_buckets_non_empty_l2_ref &= ~cache_buckets_non_empty_l2_bit;
     }
   }
+  /** Index buffers the shared memory could not take, asked for again with every draw. */
+  RepeatedFailure<> index_buffer_failure_;
+
   /**
    * cache_buckets_non_empty_l1_, kept in sync with cache_buckets_non_empty_l2_, indicates whether
    * each entry is non empty, for faster clearing, as there is no special index here for an empty

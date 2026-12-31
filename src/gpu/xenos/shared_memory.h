@@ -23,6 +23,7 @@
 #include <rex/guest.h>
 #include <rex/types.h>
 #include <rex/utility.h>
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -177,6 +178,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   static_assert(kHostGPUMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
 
   IPhysicalMemory& GetMemory() const { return physical_memory_; }
+
+  /** Failed sparse allocations by the graphics API's result. Asked for again with every draw. */
+  RepeatedFailure<> sparse_allocation_failure_;
 
   u32 GetPageSizeLog2() const { return page_size_log2_; }
 

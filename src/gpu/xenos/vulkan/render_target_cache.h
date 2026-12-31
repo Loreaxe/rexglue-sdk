@@ -28,6 +28,7 @@
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/repeated_failure.h"
 #include "gpu/xenos/vulkan/interlock_render_passes.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
@@ -803,6 +804,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   /** Temporary storage for DumpRenderTargets. */
   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
   std::vector<DumpInvocation> dump_invocations_;
+
+  /** 0 for a copy through the dump buffer, 1 for a direct resolve. */
+  RepeatedFailure<> resolve_destination_failure_;
 
   /** By gpu::vulkan::GetInterlockRenderPassIndex. */
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};
