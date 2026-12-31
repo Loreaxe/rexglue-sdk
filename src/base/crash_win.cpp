@@ -7,10 +7,10 @@
 #include <algorithm>
 #include <bit>
 #include <csignal>
-#include <cstring>
 #include <format>
 
 #include "base/crash_report.h"
+#include "base/host_context_win.h"
 #include "platform_win.h"
 
 namespace rex::platform {
@@ -75,15 +75,16 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   HostThreadContext context{};
-  context.rip = info->ContextRecord->Rip;
-  context.eflags = info->ContextRecord->EFlags;
-  std::memcpy(context.int_registers, &info->ContextRecord->Rax, sizeof(context.int_registers));
-  std::memcpy(context.xmm_registers, &info->ContextRecord->Xmm0, sizeof(context.xmm_registers));
+  detail::ReadContext(*info->ContextRecord, context);
 
   detail::FaultReport fault;
   fault.kind = ExceptionName(code);
   fault.code = code;
+#if REX_ARCH_AMD64
   fault.pc = context.rip;
+#elif REX_ARCH_ARM64
+  fault.pc = context.pc;
+#endif  // REX_ARCH
   fault.context = &context;
   if ((code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR) &&
       info->ExceptionRecord->NumberParameters >= 2) {
