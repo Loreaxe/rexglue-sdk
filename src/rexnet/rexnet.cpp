@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -725,11 +726,11 @@ bool ParseHex16(const std::string& text, std::array<uint8_t, 16>& out) {
     return false;
   }
   for (size_t i = 0; i < 16; ++i) {
-    unsigned value = 0;
-    if (std::sscanf(text.c_str() + 2 * i, "%2x", &value) != 1) {
+    const char* const pair = text.data() + 2 * i;
+    const auto [end, error] = std::from_chars(pair, pair + 2, out[i], 16);
+    if (error != std::errc{} || end != pair + 2) {
       return false;
     }
-    out[i] = static_cast<uint8_t>(value);
   }
   return true;
 }
@@ -848,17 +849,20 @@ bool ParseEndpoint(const std::string& endpoint, bool& v6, std::array<uint8_t, 16
   }
   if (host.find(':') == std::string::npos) {
     v6 = false;
-    unsigned a, b, c, d;
-    char extra;
-    if (std::sscanf(host.c_str(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4 || a > 255 ||
-        b > 255 || c > 255 || d > 255) {
-      return false;
+    const char* at = host.data();
+    const char* const host_end = at + host.size();
+    for (size_t part = 0; part < 4; ++part) {
+      if (part > 0 && (at == host_end || *at++ != '.')) {
+        return false;
+      }
+      // A part above 255 does not fit the byte, which is an error here.
+      const auto [end, error] = std::from_chars(at, host_end, addr[part]);
+      if (error != std::errc{}) {
+        return false;
+      }
+      at = end;
     }
-    addr[0] = static_cast<uint8_t>(a);
-    addr[1] = static_cast<uint8_t>(b);
-    addr[2] = static_cast<uint8_t>(c);
-    addr[3] = static_cast<uint8_t>(d);
-    return true;
+    return at == host_end;
   }
   v6 = true;
   // Groups either side of a "::"; the gap between them is zeros.
@@ -1034,6 +1038,13 @@ std::optional<JoinMaterial> DecodeJoinMaterial(const std::string& text) {
   return m;
 }
 
+/// The hexadecimal number `text` starts with. What follows it is passed over: the
+/// text is pasted, and may end in a line break.
+template <typename T>
+bool ParseLeadingHex(const std::string& text, T& out) {
+  return std::from_chars(text.data(), text.data() + text.size(), out, 16).ec == std::errc{};
+}
+
 /// REXJ3|title|peer|session|shard|endpoint|token, REXJ2 without the token,
 /// or the first cut's peer|title|session, as the host bridge still writes it.
 bool ParseJoinText(const std::string& secret, JoinMaterial& m) {
@@ -1068,16 +1079,12 @@ bool ParseJoinText(const std::string& secret, JoinMaterial& m) {
     return false;
   }
 
-  if (std::sscanf(title_text.c_str(), "%x", &m.title) != 1) {
+  if (!ParseLeadingHex(title_text, m.title)) {
     return false;
   }
-  if (!token_text.empty()) {
-    unsigned long long parsed = 0;
-    if (std::sscanf(token_text.c_str(), "%llx", &parsed) != 1) {
-      REXNET_WARN("join material: bad token");
-      return false;
-    }
-    m.token = parsed;
+  if (!token_text.empty() && !ParseLeadingHex(token_text, m.token)) {
+    REXNET_WARN("join material: bad token");
+    return false;
   }
   const std::optional<RexNetPeerId> peer = RexNet::PeerIdFromString(peer_text);
   if (!peer || !ParseHex16(session_text, m.session)) {
