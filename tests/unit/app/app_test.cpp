@@ -285,9 +285,14 @@ struct Fixture {
   Fixture() {
     g_events.clear();
     g_relaunched.clear();
+    // Only App::Init forgets the requests of the run before, and some cases never call it.
+    rex::app::detail::ResetAppState();
     rex::app::detail::SetRelaunchForTest(&FakeRelaunch, true);
   }
-  ~Fixture() { rex::app::detail::SetRelaunchForTest(nullptr, true); }
+  ~Fixture() {
+    rex::app::detail::SetRelaunchForTest(nullptr, true);
+    rex::app::detail::ResetAppState();
+  }
 };
 
 }  // namespace

@@ -485,6 +485,13 @@ REX_TEST_CASE("A tool run writes no log line to stdout and warnings to stderr", 
 }
 
 REX_TEST_CASE("A successful tool run writes nothing to stderr", "[app]") {
+  {
+    // A tool run writes the warnings logged before it to stderr too. The end of an app drops the
+    // lines that earlier test cases logged.
+    ToolApp earlier;
+    REQUIRE(earlier.Init(Args()));
+    REQUIRE(earlier.Shutdown() == 0);
+  }
   rex::test::TempFolder streams("rex_tool_quiet_streams_");
   ToolApp app;
   rex::test::StreamCapture capture(streams.path);
