@@ -23,12 +23,14 @@
 
 #include <atomic>
 #include <format>
+#include <fstream>
 #include <shared_mutex>
 #include <sstream>
 
 #include <toml++/toml.hpp>
 
 #include <rex/net/pseudonym.h>
+#include <rex/string/text.h>
 #include <rex/ui/overlay/rexnet_overlay.h>
 
 #include "rexnet/log.h"
@@ -49,7 +51,8 @@ std::function<void(RexNet&)> g_start_handler;
 }  // namespace
 
 std::unique_ptr<RexNet> RexNet::Create(const RexNetOptions& options) {
-  const std::string data_dir = options.data_dir.string();
+  // The core reads its folder as UTF-8 on every system.
+  const std::string data_dir = rex::string::PathToUTF8(options.data_dir);
 
   std::vector<const char*> bootstrap;
   bootstrap.reserve(options.bootstrap.size());
@@ -1457,7 +1460,7 @@ std::vector<RexNet::FriendInfo> RexNet::SnapshotFriends() {
 
 std::optional<GameConfig> RexNet::LoadGameConfig(const std::filesystem::path& path) {
   try {
-    auto table = toml::parse_file(path.string());
+    auto table = toml::parse_file(rex::string::PathToUTF8(path));
     GameConfig config;
     config.session_model = table["game"]["session_model"].value_or(std::string("private-invite"));
     config.game_channel = table["game"]["game_channel"].value_or(std::string("unreliable"));
@@ -1685,11 +1688,10 @@ void RexNet::SetDisplayName(const std::string& name) {
   }
   std::error_code ec;
   std::filesystem::create_directories(path.parent_path(), ec);
-  if (FILE* f = std::fopen(path.string().c_str(), "wb")) {
-    std::fwrite(name.data(), 1, name.size(), f);
-    std::fclose(f);
+  if (std::ofstream file(path, std::ios::binary); file) {
+    file << name;
   } else {
-    REXNET_WARN("failed to persist display name to {}", path.string());
+    REXNET_WARN("failed to persist display name to {}", rex::string::PathToUTF8(path));
   }
 }
 
@@ -1704,8 +1706,8 @@ namespace {
 /// (newlines included -- the file is line-oriented) stripped, at most
 /// kFriendNameMax bytes, cut on a UTF-8 boundary.
 constexpr size_t kFriendNameMax = 64;
-/// A line is `<base58 peer id> <name>\n`; peer ids are under 64 characters.
-constexpr size_t kFriendNameLine = 64 + 1 + kFriendNameMax + 2;
+/// A line is `<base58 peer id> <name>`; peer ids are under 64 characters.
+constexpr size_t kFriendNameLine = 64 + 1 + kFriendNameMax;
 
 std::string SanitizeFriendName(std::string_view name) {
   std::string out;
@@ -1826,9 +1828,8 @@ void RexNet::SetGameTitleName(const std::string& name) {
 // sanitized on every path that stores one (SanitizeFriendName), so a newline
 // can never make one entry read as two.
 void RexNet::SaveFriendNamesLocked() {
-  const auto path = data_dir_ / "friend_names.txt";
-  FILE* f = std::fopen(path.string().c_str(), "wb");
-  if (!f) {
+  std::ofstream file(data_dir_ / "friend_names.txt", std::ios::binary);
+  if (!file) {
     return;
   }
   for (const auto& [key, name] : friend_names_) {
@@ -1852,29 +1853,17 @@ void RexNet::SaveFriendNamesLocked() {
     if (clean.empty()) {
       continue;
     }
-    std::fprintf(f, "%s %s\n", id.c_str(), clean.c_str());
+    file << id << ' ' << clean << '\n';
   }
-  std::fclose(f);
 }
 
 void RexNet::LoadFriendNamesLocked() {
-  const auto path = data_dir_ / "friend_names.txt";
-  FILE* f = std::fopen(path.string().c_str(), "rb");
-  if (!f) {
-    return;
-  }
-  char line[kFriendNameLine];
-  while (std::fgets(line, sizeof(line), f)) {
-    std::string_view view(line);
-    const bool whole = !view.empty() && view.back() == '\n';
-    if (!whole) {
-      // Longer than any line this file writes: skip the rest of it rather
-      // than read its tail as another entry.
-      int c;
-      while ((c = std::fgetc(f)) != EOF && c != '\n') {
-      }
-    }
-    while (!view.empty() && (view.back() == '\n' || view.back() == '\r')) {
+  std::ifstream file(data_dir_ / "friend_names.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(file, line)) {
+    // A line longer than any this file writes is cut here.
+    std::string_view view = std::string_view(line).substr(0, kFriendNameLine);
+    while (!view.empty() && view.back() == '\r') {
       view.remove_suffix(1);
     }
     const size_t space = view.find(' ');
@@ -1893,7 +1882,6 @@ void RexNet::LoadFriendNamesLocked() {
     OnlineKey(*peer, key);
     friend_names_[std::string(reinterpret_cast<const char*>(key), 20)] = name;
   }
-  std::fclose(f);
 }
 
 std::optional<RexNetPeerId> RexNet::PeerIdFromString(const std::string& s) {
